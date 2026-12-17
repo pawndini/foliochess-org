@@ -394,6 +394,7 @@ export function linkMoves(
   // 2. Tokens into runs of consecutive moves.
   const events: Event[] = []
   let run: Run | null = null
+  let lastNumbered: MoveTok | undefined
   // A move number at the very end of the previous file still waits for its move.
   let pending: number | null = from.pending
   let figIndex = 0
@@ -401,7 +402,10 @@ export function linkMoves(
   // put it after the paragraph or table, a move or two later, or at the top of the next file).
   let mark: MoveTok | number | null = from.mark
   const close = () => {
-    if (run?.moves.length) events.push({ kind: 'run', run })
+    if (run?.moves.length) {
+      events.push({ kind: 'run', run })
+      if (!run.floating) lastNumbered = run.moves.at(-1)
+    }
     run = null
   }
   let prevEnd = 0
@@ -409,10 +413,17 @@ export function linkMoves(
     const i = m.index!
     // A new paragraph closes any bracket left open in the last one.
     const newBlock = text.slice(prevEnd, i).includes('\n')
-    if (newBlock) events.push({ kind: 'block' })
+    if (newBlock) {
+      // Keep a numbered continuation separate from prose that offers another move at the end of the score.
+      const previous = run as Run | null
+      if (m[3] && previous && !previous.floating && lastNumbered && previous.moves.at(-1)?.ply === lastNumbered.ply &&
+          mostlyMoves(lastNumbered.block) && !mostlyMoves(previous.block) && mostlyMoves(blockOf(nodeAt(i).node))) close()
+      events.push({ kind: 'block' })
+    }
     prevEnd = i + m[0].length
     if (m[1]) {
       close()
+      lastNumbered = undefined
       pending = null
       const at = nodeAt(i)
       events.push({ kind: 'result', block: at ? blockOf(at.node) : null, styled: styledAt(i), text: m[1] })
@@ -766,6 +777,42 @@ export function linkMoves(
     }
     return seq.slice(0, max)
   }
+  // Index the next standalone score for each run. Bracketed notes cannot be scores, and a diagram or result ends
+  // the search so that commentary cannot borrow a score from another position or game.
+  const nextScoreAt = new Map<number, number>()
+  let awaitingScore: number[] = []
+  let bracketDepth = 0
+  for (const [at, e] of events.entries()) {
+    if (e.kind === 'block') bracketDepth = 0
+    else if (e.kind === 'open') bracketDepth++
+    else if (e.kind === 'close') bracketDepth = Math.max(0, bracketDepth - 1)
+    else if (e.kind === 'diagram' || e.kind === 'result') awaitingScore = []
+    else if (e.kind === 'run' && !bracketDepth && !e.run.floating) {
+      if ((styledRun(e.run) || !chapterStyled) && mostlyMoves(e.run.block)) {
+        for (const pending of awaitingScore) nextScoreAt.set(pending, at)
+        awaitingScore = []
+      }
+      awaitingScore.push(at)
+    }
+  }
+  const scoreAt = (after: number) => {
+    const at = nextScoreAt.get(after)
+    const event = at === undefined ? undefined : events[at]
+    return at !== undefined && event?.kind === 'run' ? { at, moves: event.run.moves } : null
+  }
+  /** A quote can be followed by a score that starts from the same position with a different legal move. */
+  const scoreAfterQuote = (at: number, quote: Run, fen: string): boolean => {
+    const score = scoreAt(at)
+    const ply = quote.moves[0].ply
+    if (!score || score.moves[0].ply !== ply) return false
+    // A standalone reply on its own needs a second printed move to confirm it continues the score.
+    const next = score.moves.length === 1 ? scoreAt(score.at)?.moves[0] : undefined
+    const seq = next?.ply === ply + 1 ? [...score.moves, next] : score.moves
+    if (seq.length < 2) return false
+    const quotedMove = play(new Chess(fen), quote.moves[0])
+    const scoreMove = play(new Chess(fen), seq[0])
+    return !!quotedMove && !!scoreMove && quotedMove !== scoreMove && playable(fen, seq) === seq.length
+  }
   // Going on from the previous file of the reading order. Its open game is taken up when this text's first main-line
   // moves continue it (the next move, or a repeat of its last ones), or when the result that ends it comes first; any
   // diagram printed before them must be near the game's last positions (it is then a checkpoint, not a new start).
@@ -891,6 +938,18 @@ export function linkMoves(
     // A run from move 1 that plays legally from the start is a new game, even in plain text.
     const startsGame = !chapterStyled && p === 0 && r.moves.length >= 4 && playable(start, r.moves) >= 4
     let mainRun = (styled || dense || solution || resumes || startsGame) && !stack.length && !r.floating
+    // A book can bold the pieces in a note's continuation. It can share its first move with the game, then
+    // require the note's position for the rest (3...b6 4.Bd3 Bb7, with 3...c5 on the main line).
+    // Check both lines as printed before a partial replay or typo correction can change the main line.
+    const previousNote = mainRun && !solution && !prefer && !freshDiagram && r.moves.length > 1 &&
+      game && lastLine?.root === game && p === game.basePly + game.sans.length &&
+      p === lastLine.basePly + lastLine.sans.length &&
+      playable(game.fens.at(-1)!, r.moves) < r.moves.length &&
+      playable(lastLine.fens.at(-1)!, r.moves) === r.moves.length ? lastLine : null
+    if (previousNote) mainRun = false
+    if (mainRun && !solution && !prefer && !freshDiagram && game &&
+        p === game.basePly + game.sans.length && !mostlyMoves(r.block) &&
+        scoreAfterQuote(ei, r, game.fens.at(-1)!)) mainRun = false
     solution = false
     if (mainRun) {
       mainCandidates.push(r)
@@ -1041,6 +1100,7 @@ export function linkMoves(
     // A variation: continue a note in the same paragraph, or branch off the game.
     const candidates: Line[] = []
     const covers = (l: Line) => p >= l.basePly && p <= l.basePly + l.sans.length
+    if (previousNote) candidates.push(previousNote)
     if (prefer && covers(prefer)) candidates.push(prefer)
     prefer = null
     if (floatBase && r.floating && covers(floatBase)) candidates.push(floatBase)

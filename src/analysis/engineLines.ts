@@ -3,21 +3,24 @@
 import { useEffect, useState } from 'react'
 import { Chess, type Square } from 'chess.js'
 import type { EngineLine } from './engine'
-import { sharedEngine, useEngineOn } from './engineState'
+import { sharedEngine, useEngineFailure, useEngineOn, useEngineSelection } from './engineState'
 
 /** The engine's best lines for `fen`, while `active` and the reader has the engine on. A new position, the engine
  *  turned off, or the caller going away stops the search for the old one. */
 export function useEngineLines(fen: string, active: boolean): { on: boolean; lines: EngineLine[]; depth: number } {
   const on = useEngineOn()
-  const [result, setResult] = useState<{ fen: string; lines: EngineLine[]; depth: number } | null>(null)
+  const selection = useEngineSelection()
+  const failure = useEngineFailure()
+  const [result, setResult] = useState<{ fen: string; selection: typeof selection; lines: EngineLine[]; depth: number } | null>(null)
   useEffect(() => {
-    const engine = active ? sharedEngine() : null
-    if (!engine || gameOver(fen)) return
-    engine.analyze(fen, (lines, depth) => setResult({ fen, lines, depth }))
+    if (!active || !on || gameOver(fen)) return
+    const engine = sharedEngine()
+    if (!engine) return
+    engine.analyze(fen, (lines, depth) => setResult({ fen, selection, lines, depth }))
     return () => engine.stop()
-  }, [fen, active, on])
+  }, [fen, active, on, selection])
   // (Lines from an earlier position, or from before the engine was turned off, are never shown.)
-  const live = on && active && result?.fen === fen ? result : null
+  const live = on && active && !failure && result?.fen === fen && result.selection === selection ? result : null
   return { on, lines: live?.lines ?? [], depth: live?.depth ?? 0 }
 }
 

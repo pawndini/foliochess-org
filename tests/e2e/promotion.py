@@ -95,6 +95,8 @@ def promote(pg, frm, to, piece, how='click'):
     if how == 'click':
         click_sq(pg, frm)
         click_sq(pg, to)
+    elif how == 'destination':
+        click_sq(pg, to)
     else:
         drag(pg, frm, to)
     up = picker(pg).count() == 1
@@ -174,9 +176,11 @@ with sync_playwright() as p, tempfile.TemporaryDirectory() as tmp:
         up, unchanged, over = promote(pg, 'a7', 'a8', 'q')
         check('after a cancel, the promotion can be played again', up and pieces(pg).get('a8') == 'wQ')
 
-        print('undo and redo')
+        print('destination-only promotion, undo and redo')
         setup(pg, WHITE, 'w')
-        promote(pg, 'a7', 'a8', 'n')
+        up, unchanged, over = promote(pg, 'a7', 'a8', 'n', how='destination')
+        check('clicking a8 alone opens the chooser and promotes to the chosen knight',
+              up and unchanged and over and pieces(pg).get('a8') == 'wN')
         after = fen(pg)
         pg.locator('.panel button[aria-label="Previous move"]').click()
         pg.wait_for_timeout(200)

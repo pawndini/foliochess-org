@@ -1,5 +1,5 @@
-// Stockfish 19 lite (single-threaded) in a Web Worker, speaking UCI.
-// GPL-3.0: see the license note in README.md before publishing.
+// UCI analysis using bundled Stockfish or the app's native engine transport.
+import type { EngineTransport, NativeEngineMessage } from './nativeEngine'
 
 export interface EngineLine {
   multipv: number
@@ -14,46 +14,63 @@ export interface EngineLine {
 export type EngineListener = (lines: EngineLine[], depth: number) => void
 
 export class Engine {
-  private worker: Worker
-  private ready: Promise<void>
+  private transport: EngineTransport
+  private ready: Promise<boolean>
+  private finishReady!: (ready: boolean) => void
+  private startupTimer: ReturnType<typeof setTimeout>
+  private closed = false
   private lines = new Map<number, EngineLine>()
   private listener: EngineListener | null = null
   private turn: 'w' | 'b' = 'w'
   private searching = false
-  /** Searches that were stopped but whose `bestmove` hasn't arrived yet;
-   *  their trailing output belongs to the old position and is ignored. */
-  private stale = 0
+  private stopping = false
+  private pending: { fen: string; listener: EngineListener; depth: number } | null = null
   /** Counts analyze and stop calls, so that one waiting for the engine to load knows it was overtaken. */
   private calls = 0
 
-  constructor(multiPv = 3) {
-    this.worker = new Worker(`${import.meta.env.BASE_URL}vendor/engine/stockfish.js`)
-    this.ready = new Promise((resolve) => {
-      const onReady = (e: MessageEvent<string>) => {
-        if (e.data === 'readyok') {
-          this.worker.removeEventListener('message', onReady)
-          resolve()
-        }
+  constructor(
+    multiPv = 3,
+    start = startWorker,
+    onFailure: (message: string) => void = console.error,
+  ) {
+    this.ready = new Promise(resolve => { this.finishReady = resolve })
+    const fail = (message: string) => {
+      if (this.closed) return
+      this.terminate()
+      onFailure(message)
+    }
+    this.transport = start(message => {
+      if ('error' in message) {
+        fail(message.error)
+        return
       }
-      this.worker.addEventListener('message', onReady)
+      const { line } = message
+      if (line === 'uciok') {
+        this.send(`setoption name MultiPV value ${multiPv}`)
+        this.send('isready')
+      }
+      if (line === 'readyok') {
+        clearTimeout(this.startupTimer)
+        this.finishReady(true)
+      }
+      this.onLine(line)
     })
-    this.worker.addEventListener('message', (e: MessageEvent<string>) => this.onLine(e.data))
+    this.startupTimer = setTimeout(() => fail('The chess engine did not respond to UCI.'), 20_000)
     this.send('uci')
-    this.send(`setoption name MultiPV value ${multiPv}`)
-    this.send('isready')
   }
 
   private send(cmd: string) {
-    this.worker.postMessage(cmd)
+    if (!this.closed) this.transport.send(cmd)
   }
 
   private onLine(line: string) {
     if (line.startsWith('bestmove')) {
-      if (this.stale > 0) this.stale--
-      else this.searching = false
+      this.searching = false
+      this.stopping = false
+      this.startPending()
       return
     }
-    if (this.stale > 0 || !line.startsWith('info') || !line.includes(' pv ')) return
+    if (!this.listener || this.stopping || !line.startsWith('info') || !line.includes(' pv ')) return
     const num = (key: string) => {
       const m = line.match(new RegExp(` ${key} (-?\\d+)`))
       return m ? Number(m[1]) : null
@@ -82,12 +99,16 @@ export class Engine {
   async analyze(fen: string, listener: EngineListener, depth = 22) {
     // A later analyze or stop while the engine is still loading cancels this one.
     const call = ++this.calls
-    await this.ready
-    if (call !== this.calls) return
-    if (this.searching) {
-      this.stale++
-      this.send('stop')
-    }
+    if (!await this.ready || this.closed || call !== this.calls) return
+    this.pending = { fen, listener, depth }
+    if (this.searching) this.stopSearch()
+    else this.startPending()
+  }
+
+  private startPending() {
+    if (!this.pending) return
+    const { fen, listener, depth } = this.pending
+    this.pending = null
     this.listener = listener
     this.lines.clear()
     this.turn = fen.split(' ')[1] === 'b' ? 'b' : 'w'
@@ -99,16 +120,34 @@ export class Engine {
 
   stop() {
     this.calls++
+    this.pending = null
     this.listener = null
-    if (this.searching) {
-      this.stale++
-      this.searching = false
+    this.stopSearch()
+  }
+
+  private stopSearch() {
+    if (this.searching && !this.stopping) {
+      this.stopping = true
       this.send('stop')
     }
   }
 
   terminate() {
-    this.worker.terminate()
+    if (this.closed) return
+    this.closed = true
+    clearTimeout(this.startupTimer)
+    this.finishReady(false)
+    this.transport.terminate()
+  }
+}
+
+function startWorker(receive: (message: NativeEngineMessage) => void): EngineTransport {
+  const worker = new Worker(`${import.meta.env.BASE_URL}vendor/engine/stockfish.js`)
+  worker.addEventListener('message', (event: MessageEvent<string>) => receive({ line: event.data }))
+  worker.addEventListener('error', () => receive({ error: 'Could not load bundled Stockfish.' }))
+  return {
+    send: command => worker.postMessage(command),
+    terminate: () => worker.terminate(),
   }
 }
 

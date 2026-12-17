@@ -91,6 +91,68 @@ GAME_SANS = ['e4', 'd5', 'e5', 'f5', 'exf6', 'Nxf6', 'd4', 'Bf5', 'Nf3', 'e6', '
 START = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w'
 
 
+def bold_commentary_branch(pg):
+    print('Bold moves in commentary can continue a different opening line')
+    res = link(pg, """
+        <p><b>1.d4 Nf6 2.Nf3 e6 3.e3 c5</b></p>
+        <p>To prepare the bishop on b7, consider 3...b6</p>
+        <p>4. <b>B</b>d3 <b>B</b>b7 5.0-0 Black could play 5...d5 or consider 5... Be7.</p>
+        <p><b>4.Bd3 b6</b></p>
+        <p>The bishop is ready to develop.</p>
+        <p><b>5.0-0 Bb7 6.c4</b></p>
+    """)
+    main = ['d4', 'Nf6', 'Nf3', 'e6', 'e3', 'c5', 'Bd3', 'b6', 'O-O', 'Bb7', 'c4']
+    moves = check_line(pg, res, 'opening main line', START, 0, main, {7: 'b7b6', 9: 'c8b7'})
+    check('the board line from the main 4.Bd3 includes 4...b6 and its continuation',
+          len(moves) == len(main) and moves[6]['para'] == 3 and moves[6]['lineLength'] == len(main), moves[6:8])
+    note = next((m for m in res['moves'] if m.get('label') == '4...Bb7'), {})
+    check('the bold commentary plays 4...Bb7 on the 3...b6 branch',
+          not note.get('main') and note.get('sans', [])[-3:] == ['b6', 'Bd3', 'Bb7'], note)
+    check('no move is reported missing from the main line', res['stats']['problems'] == [], res['stats']['problems'])
+
+
+def quoted_line_before_score(pg):
+    print('A quoted opening line can end before the game score resumes from the same ply')
+    res = link(pg, """
+      <p><b>1.d4 Nf6 2.Nf3 e6 3.e3 c5 4.Bd3 b6 5.O-O Bb7 6.c4 cxd4 7.exd4 Be7
+        8.Nc3 d5 9.cxd5 Nxd5 10.Ne5 O-O 11.Qg4</b></p>
+      <p>A line the analyst discusses is <b>11...Nf6 12.Qh4 Ne4 13.Qh3 Qxd4 14.Bf4 Nf6 15.Ne2</b>.</p>
+      <p><b>11...f5 12.Qe2 Bf6 13.Bc4 13...Re8 14.Rd1 Nd7 15.Bb5 Bxe5 16.dxe5 Qe7
+        17.Nxd5 Bxd5 18.Qh5 18...g6</b></p>
+      <p>Had Black made another choice with 18...a6, there would be <b>19.Bg5</b> with a decisive advantage.</p>
+      <p>Another possibility mentioned in the notes is <b>18...Nxe5 19.Bg5 Bf3</b>.</p>
+      <p><b>19.Qh6 Rec8 20.Bg5 Qf7 21.Bxd7 Qxd7 22.Bf6</b></p>
+    """)
+    sans = ('d4 Nf6 Nf3 e6 e3 c5 Bd3 b6 O-O Bb7 c4 cxd4 exd4 Be7 Nc3 d5 cxd5 Nxd5 Ne5 O-O Qg4 '
+            'f5 Qe2 Bf6 Bc4 Re8 Rd1 Nd7 Bb5 Bxe5 dxe5 Qe7 Nxd5 Bxd5 Qh5 g6 Qh6 Rec8 Bg5 Qf7 Bxd7 Qxd7 Bf6').split()
+    check_line(pg, res, 'printed score', START, 0, sans, {21: 'f7f5', 29: 'f6e5', 36: 'h5h6'})
+    notes = [m for m in res['moves'] if m.get('label') in ('15.Ne2', '19.Bg5')]
+    check('the prose lines keep their own positions', len(notes) == 3 and all(not m.get('main') for m in notes)
+          and notes[1]['sans'][-2:] == ['a6', 'Bg5'], notes)
+    plain = link(pg, """
+      <p>1.e4 e5 2.Nf3</p>
+      <p>The most familiar continuation begins with 2...Nc6 3.Bb5 a6 in this opening.</p>
+      <p>(2...Nf6 3.Nxe5 d6)</p>
+      <p>2...d6</p>
+      <p>3.d4 exd4</p>
+    """)
+    check_line(pg, plain, 'plain score split across paragraphs', START, 0, ['e4', 'e5', 'Nf3', 'd6', 'd4', 'exd4'])
+    check('plain quoted and bracketed alternatives stay playable',
+          all(any(m.get('label') == san and not m.get('main') for m in plain['moves']) for san in ('2...Nc6', '2...Nf6')),
+          plain['moves'])
+
+    res = link(pg, """
+      <p><b>1.e4 e5 2.Nf3 Nc6</b></p>
+      <p>Black could also choose <b>2...d6</b> here.</p>
+      <p><b>3.Bb5 Nd4?</b></p>
+      <p><b>4.Nxd4 exd4</b></p>
+    """)
+    check_line(pg, res, 'a numbered score after a quoted reply', START, 0,
+               ['e4', 'e5', 'Nf3', 'Nc6', 'Bb5', 'Nd4', 'Nxd4', 'exd4'], {5: 'c6d4'})
+    check('the quoted reply is still playable as a variation',
+          any(m['label'] == '2...d6' and not m.get('main') and not m.get('bad') for m in res['moves']), res['moves'])
+
+
 def notation(pg):
     print('Notation: numbers, spacing, line breaks, castling, en passant, disambiguation, annotations')
     res = link(pg, GAME)
@@ -513,6 +575,8 @@ with sync_playwright() as p:
     fundamentals(pg)
     simple_chess(pg)
     notation(pg)
+    bold_commentary_branch(pg)
+    quoted_line_before_score(pg)
     errors(pg)
     later_game(pg)
     misprints(pg)

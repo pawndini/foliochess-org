@@ -3,7 +3,8 @@
 // runs the app's one engine on a position while the reader has it on.)
 import type { ReactNode } from 'react'
 import { formatScore, type EngineLine } from './engine'
-import { setEngineOn } from './engineState'
+import { setEngineOn, useEngineFailure, useEngineSelection } from './engineState'
+import { nativeEngine } from './nativeEngine'
 import { numbered, pvSan } from './engineLines'
 import './analysis.css'
 
@@ -16,13 +17,16 @@ export function EngineBox({ fen, on, lines, depth, onPlay, children }: {
   children?: ReactNode
 }) {
   const best = lines[0]
+  const { name } = useEngineSelection()
+  const failure = useEngineFailure()
+  const engineLocation = name ? 'local engine' : nativeEngine ? 'bundled engine' : 'in local browser'
   return (
     <div className="engine">
       <div className="engine-head">
         <div className="engine-score">{on && best ? formatScore(best) : ''}</div>
         <div className="engine-name">
-          <span>Stockfish 19 lite</span>
-          <span className="muted small">{on ? (depth ? `depth ${depth} · in local browser` : 'in local browser') : 'off'}</span>
+          <span>{name ?? 'Stockfish 19 lite'}</span>
+          <span className="muted small">{on ? (depth ? `depth ${depth} · ${engineLocation}` : engineLocation) : 'off'}</span>
         </div>
         <button
           role="switch"
@@ -34,6 +38,7 @@ export function EngineBox({ fen, on, lines, depth, onPlay, children }: {
           <span className="switch-track"><span className="switch-knob" /></span>
         </button>
       </div>
+      {on && failure && <div className="warn" role="status">{failure}</div>}
       {on &&
         lines.map((l) => (
           <div key={l.multipv} className="line">

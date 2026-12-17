@@ -10,6 +10,7 @@ import { groupPuzzles, matchesQuery, type Puzzle } from './book'
 import { hint, nextMove, numberedLine, playReply, positionAt, retry, reveal, solverSide, startAttempt, tryMove, turnOf, unplayable, type Attempt } from './trainer'
 import { toFen } from '../chess/position'
 import { squareMarks, targets } from '../chess/highlights'
+import { useDestinationClick } from '../chess/destinationClick'
 import { EngineBox } from '../analysis/EngineBox'
 import { bestArrow, useEngineLines } from '../analysis/engineLines'
 import { EvalBar } from '../analysis/EvalBar'
@@ -309,6 +310,7 @@ function Trainer({ puzzle, record, flipped, onFlip, onRecord, onNext, onPrev, on
     [analyzing, startFen, study.line, study.ply, attempt],
   )
   const fen = game.fen()
+  const { clickDestination, clearFlash, flashingSquares, isFlashing } = useDestinationClick(fen)
   const lastMove = game.history({ verbose: true }).at(-1)
   // From the solver's side, the puzzle's side to move (or the other, flipped by hand), for the whole puzzle: the
   // replies, the analysis after it and stepping through its moves never turn the board. With automatic orientation on
@@ -345,8 +347,9 @@ function Trainer({ puzzle, record, flipped, onFlip, onRecord, onNext, onPrev, on
     const onKey = (e: KeyboardEvent) => {
       if ((e.target as HTMLElement)?.closest?.('input, textarea')) return
       if (e.key === 'Escape') {
-        if (!selected) return
+        if (!selected && !isFlashing) return
         setSelected(null)
+        clearFlash()
       } else if (analyzing && e.key === 'ArrowLeft') view(study.ply - 1)
       else if (analyzing && e.key === 'ArrowRight') view(study.ply + 1)
       else if (analyzing && e.key === 'Home') view(0)
@@ -361,6 +364,7 @@ function Trainer({ puzzle, record, flipped, onFlip, onRecord, onNext, onPrev, on
   /** Shows the position after `ply` moves of the line on the board (the book's line, until a move leaves it). */
   function view(ply: number, line = study.line) {
     setSelected(null)
+    clearFlash()
     setExplore({ line, ply: Math.max(0, Math.min(line.length, ply)) })
   }
 
@@ -373,6 +377,7 @@ function Trainer({ puzzle, record, flipped, onFlip, onRecord, onNext, onPrev, on
 
   function move(from: Square, to: Square, promotion?: PromotionPiece): boolean {
     setSelected(null)
+    clearFlash()
     if (!canMove) return false
     // A pawn reaching its last rank: the reader picks the piece first (nothing is played, or judged, until then).
     if (!promotion && needsPromotion(game, from, to)) {
@@ -414,13 +419,14 @@ function Trainer({ puzzle, record, flipped, onFlip, onRecord, onNext, onPrev, on
     const sq = square as Square | null
     pressed.current = sq !== selected ? sq : null
     setSelected(sq)
+    clearFlash()
   }
   function onDrop({ sourceSquare, targetSquare }: PieceDropHandlerArgs): boolean {
     if (!targetSquare || targetSquare === sourceSquare) return false
     pressed.current = null
     return move(sourceSquare as Square, targetSquare as Square)
   }
-  /** Click a piece to see where it can go, then one of those squares to play there. Anything else drops it. */
+  /** While solving, a destination can also be picked before the piece. */
   function onSquareClick({ square }: { square: string }) {
     const sq = square as Square
     const justPicked = pressed.current === sq
@@ -432,7 +438,12 @@ function Trainer({ puzzle, record, flipped, onFlip, onRecord, onNext, onPrev, on
       return
     }
     const own = game.get(sq)?.color === game.turn()
-    setSelected(own && selected !== sq ? sq : null)
+    if (own || selected || analyzing) {
+      setSelected(own && selected !== sq ? sq : null)
+      clearFlash()
+      return
+    }
+    clickDestination(game, sq, move)
   }
 
   function askHint() {
@@ -457,6 +468,7 @@ function Trainer({ puzzle, record, flipped, onFlip, onRecord, onNext, onPrev, on
     setAttempt(turnOf(attempt) === 'done' ? startAttempt(startFen, sol?.sans ?? []) : retry(attempt))
     setExplore(null)
     setSelected(null)
+    clearFlash()
     setHintSq(null)
     setFeedback(null)
   }
@@ -488,6 +500,7 @@ function Trainer({ puzzle, record, flipped, onFlip, onRecord, onNext, onPrev, on
               allowDragging: canMove,
               canDragPiece: ({ piece }) => canMove && piece.pieceType[0] === game.turn(),
               squareStyles: styles,
+              squareRenderer: flashingSquares(styles),
               arrows: analyzing && engine.on ? bestArrow(engine.lines) : [],
               animationDurationInMs: 200,
               darkSquareStyle: { backgroundColor: 'var(--board-dark)' },

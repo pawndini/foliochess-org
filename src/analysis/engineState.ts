@@ -4,6 +4,7 @@
 // from the engine switch, does.
 import { useSyncExternalStore } from 'react'
 import { Engine } from './engine'
+import { nativeEngine } from './nativeEngine'
 
 // v3: an explicit choice only. Older keys (v1 defaulted to on; v2 was written on every panel) are not read.
 const KEY = 'analysis.engine.v3'
@@ -18,16 +19,27 @@ const read = (): boolean => {
 
 let on = read()
 let engine: Engine | null = null
+let selection = { name: nativeEngine?.selected() ?? null }
+let failure: string | null = null
 const listeners = new Set<() => void>()
+
+function resetEngine() {
+  engine?.terminate()
+  engine = null
+  failure = null
+}
+
+nativeEngine?.onSelection(name => {
+  resetEngine()
+  selection = { name }
+  listeners.forEach(listener => listener())
+})
 
 function apply(next: boolean) {
   if (next === on) return
   on = next
   // Off: drop the worker, and with it any search running or waiting to start.
-  if (!on) {
-    engine?.terminate()
-    engine = null
-  }
+  if (!on) resetEngine()
   listeners.forEach((l) => l())
 }
 
@@ -48,7 +60,10 @@ export function isEngineOn(): boolean {
 /** The one engine for the whole app, started (and downloaded) on first use; null while the engine is off. */
 export function sharedEngine(): Engine | null {
   if (!on) return null
-  return (engine ??= new Engine(3))
+  return (engine ??= new Engine(3, selection.name ? nativeEngine?.start : undefined, message => {
+    failure = message
+    listeners.forEach(listener => listener())
+  }))
 }
 
 function subscribe(listener: () => void) {
@@ -66,4 +81,12 @@ if (typeof window !== 'undefined') {
 /** The reader's engine choice, for components; they re-render when it changes. */
 export function useEngineOn(): boolean {
   return useSyncExternalStore(subscribe, isEngineOn)
+}
+
+export function useEngineSelection() {
+  return useSyncExternalStore(subscribe, () => selection)
+}
+
+export function useEngineFailure() {
+  return useSyncExternalStore(subscribe, () => failure)
 }

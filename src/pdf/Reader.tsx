@@ -59,6 +59,7 @@ export function Reader({ bookHash, mode, onMode, onExit }: Props) {
   const layersRef = useRef<HTMLDivElement[]>([])
   const links = useRef(new WeakMap<Element, MoveLink>())
   const [moveView, setMoveView] = useState<{ link: MoveLink; n: number } | null>(null)
+  const movePress = useRef<{ x: number; y: number } | null>(null)
   // The whole game the clicked move belongs to (read at each click: a book's games grow as its text is linked).
   const moveGame = useMemo(() => (moveView ? gamePgn(moveView.link) : null), [moveView])
 
@@ -203,12 +204,16 @@ export function Reader({ bookHash, mode, onMode, onExit }: Props) {
   }, [mode, doc])
 
   function onClick(e: React.MouseEvent) {
+    const press = movePress.current
+    movePress.current = null
     if (selecting) return
     const mv = (e.target as HTMLElement).closest<HTMLElement>('span.mv')
     const ml = mv && links.current.get(mv)
     if (!mv || !ml) return
-    // A drag that selected text is not a click on a move.
-    if (window.getSelection()?.toString()) return
+    // Suppress a text drag, but let a click open the move even if an earlier selection is still visible.
+    const selection = window.getSelection()
+    if (press && Math.hypot(e.clientX - press.x, e.clientY - press.y) > 4 && selection?.toString()) return
+    selection?.removeAllRanges()
     scrollRef.current?.querySelectorAll('span.mv.current').forEach((x) => x.classList.remove('current'))
     // A move printed in two pieces (symbol and square) is two spans with the same link.
     mv.closest('.textLayer')?.querySelectorAll('span.mv').forEach((x) => links.current.get(x) === ml && x.classList.add('current'))
@@ -674,7 +679,13 @@ export function Reader({ bookHash, mode, onMode, onExit }: Props) {
         </div>
       )}
 
-      <div className="pages" ref={scrollRef} onClick={onClick} onScroll={onScroll}>
+      <div
+        className="pages"
+        ref={scrollRef}
+        onPointerDown={(e) => { movePress.current = e.button === 0 ? { x: e.clientX, y: e.clientY } : null }}
+        onClick={onClick}
+        onScroll={onScroll}
+      >
         {doc &&
           Array.from({ length: doc.numPages }, (_, i) => i + 1).map((n) => (
             <PageView

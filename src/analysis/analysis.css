@@ -24,6 +24,8 @@ a.chip { border: 1px solid var(--color-line); color: inherit; text-decoration: n
 .navbar { display: flex; justify-content: space-between; align-items: center; background: var(--color-bg); border-radius: var(--radius-5); padding: var(--space-1) var(--space-2); }
 .navbar button { font-size: var(--text-19); padding: var(--space-3) var(--space-6); }
 .navbar button.on { color: var(--color-accent); }
+.back-to-book { align-self: flex-start; min-height: 36px; font-size: var(--text-13); }
+.back-to-book kbd { margin-left: var(--space-2); color: var(--color-muted); }
 .game-export { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3) var(--space-5); }
 /* Easy to tap on a phone, away from the board (a diagram's double-tap is in the book, not here). */
 .game-export button { min-height: 40px; padding: var(--space-4) var(--space-7); }

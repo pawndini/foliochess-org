@@ -3,12 +3,13 @@
 // an engine switch, best lines, and the move list.
 // Built to be shared with the gambit site later: it only needs a FEN in
 // and reports edits out, with no knowledge of books or PDFs.
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Chess, type Square } from 'chess.js'
 import { Chessboard, type PieceDropHandlerArgs } from 'react-chessboard'
 import { EngineBox } from './EngineBox'
 import { bestArrow, numbered, useEngineLines } from './engineLines'
 import { squareMarks, targets } from '../chess/highlights'
+import { useDestinationClick } from '../chess/destinationClick'
 import { checkPosition, flipPlacement, getSquare, setSquare, toFen } from '../chess/position'
 import type { Orientation, Side } from '../chess/types'
 import { EvalBar } from './EvalBar'
@@ -54,6 +55,13 @@ const GLYPH: Record<string, string> = {
   K: '♔', Q: '♕', R: '♖', B: '♗', N: '♘', P: '♙',
   k: '♚', q: '♛', r: '♜', b: '♝', n: '♞', p: '♟',
 }
+const NO_MOVES: string[] = []
+
+interface Playback {
+  ply: number
+  /** A line played by the reader. An edited position or free board has no book ply to return to. */
+  custom: { moves: string[]; forkAt: number | null } | null
+}
 
 /** react-chessboard piece codes ("wP", "bk") to FEN letters. */
 function fromPieceType(t: string): string {
@@ -90,8 +98,11 @@ export function AnalysisPanel(props: AnalysisPanelProps) {
     props.startInEdit || !checkPosition(props.placement, props.sideToMove).ok ? 'edit' : 'analyze',
   )
   const [brush, setBrush] = useState<string | null>('P')
-  const [line, setLine] = useState<string[]>(() => props.initialLine ?? []) // SAN moves played from the diagram position
-  const [ply, setPly] = useState(() => props.initialPly ?? 0) // how many of them are on the board
+  const book = props.initialLine
+  const [playback, setPlayback] = useState<Playback>(() => ({ ply: props.initialPly ?? 0, custom: null }))
+  const line = playback.custom?.moves ?? book ?? NO_MOVES
+  const ply = Math.min(playback.ply, line.length)
+  const forkAt = playback.custom?.forkAt ?? null
   const [menu, setMenu] = useState(false)
   const [copied, setCopied] = useState<'FEN' | 'PGN' | null>(null)
   const [exported, setExported] = useState<'busy' | { url: string; imported: boolean; opened: boolean } | null>(null)
@@ -124,6 +135,7 @@ export function AnalysisPanel(props: AnalysisPanelProps) {
     }
   }, [startFen, line, ply, check.ok])
   const fen = game?.fen() ?? startFen
+  const { clickDestination, clearFlash, flashingSquares } = useDestinationClick(fen)
   const lastMove = game?.history({ verbose: true }).at(-1)
   // The board as shown. With automatic orientation on: from the side to move when this diagram (or move) was opened,
   // kept while moves are played or stepped through, and turned round by "Flip orientation" for this board only (this
@@ -148,10 +160,10 @@ export function AnalysisPanel(props: AnalysisPanelProps) {
     const sq = mode === 'analyze' ? (square as Square | null) : null
     pressed.current = sq !== selected ? sq : null
     setPick(sq ? { fen, square: sq } : null)
+    clearFlash()
   }
 
   // Where the board is on the book's line, for the reader to highlight that move in the text.
-  const book = props.initialLine
   const onBook =
     !!book && placement === props.placement && side === props.sideToMove && ply <= book.length && line.slice(0, ply).every((m, i) => m === book[i])
   const bookPly = onBook ? ply : null
@@ -161,30 +173,58 @@ export function AnalysisPanel(props: AnalysisPanelProps) {
     onPlyChange.current?.(bookPly)
   }, [bookPly])
 
-  // Arrow keys step through the moves, as on online analysis boards.
+  const seek = useCallback((target: (ply: number, end: number) => number) => {
+    pressed.current = null
+    setPick(null)
+    clearFlash()
+    setPlayback((current) => {
+      const end = (current.custom?.moves ?? book ?? NO_MOVES).length
+      const ply = Math.max(0, Math.min(end, target(Math.min(current.ply, end), end)))
+      const forkAt = current.custom?.forkAt
+      // Returning to the shared position restores the book continuation for the next forward step.
+      return { ply, custom: forkAt != null && ply <= forkAt ? null : current.custom }
+    })
+  }, [book, clearFlash])
+
+  const backToBook = useCallback(() => {
+    if (forkAt === null) return
+    setPromo(null)
+    seek(() => forkAt)
+  }, [forkAt, seek])
+
+  // The keyboard and toolbar navigate the same line.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (mode !== 'analyze' || (e.target as HTMLElement)?.tagName === 'INPUT') return
-      if (e.key === 'Escape') return setPick(null)
-      if (e.key === 'ArrowLeft') setPly((p) => Math.max(0, p - 1))
-      else if (e.key === 'ArrowRight') setPly((p) => Math.min(line.length, p + 1))
-      else if (e.key === 'ArrowUp' || e.key === 'Home') setPly(0)
-      else if (e.key === 'ArrowDown' || e.key === 'End') setPly(line.length)
+      const target = e.target
+      if (mode !== 'analyze' || (target instanceof HTMLElement &&
+          (target.isContentEditable || target.closest('input, textarea, select')))) return
+      if (e.key === 'Escape') {
+        setPick(null)
+        clearFlash()
+        return
+      }
+      if (e.key === 'ArrowLeft') seek((p) => p - 1)
+      else if (e.key === 'ArrowRight') seek((p) => p + 1)
+      else if (e.key === 'ArrowUp' || e.key === 'Home') seek(() => 0)
+      else if (e.key === 'ArrowDown' || e.key === 'End') seek((_, end) => end)
+      else if (forkAt !== null && !e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'b') backToBook()
       else return
       e.preventDefault()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [mode, line.length])
+  }, [mode, seek, clearFlash, forkAt, backToBook])
 
-  /** Play a move at the current point; a different move cuts the rest of the line. */
+  /** Continue the current line or start a branch from the position shown. */
   function play(san: string) {
+    clearFlash()
     if (line[ply] === san) {
-      setPly(ply + 1)
+      seek((p) => p + 1)
       return
     }
-    setLine([...line.slice(0, ply), san])
-    setPly(ply + 1)
+    setPick(null)
+    const origin = playback.custom ? forkAt : book ? ply : null
+    setPlayback({ ply: ply + 1, custom: { moves: [...line.slice(0, ply), san], forkAt: origin } })
   }
 
   function onDrop({ sourceSquare, targetSquare, piece }: PieceDropHandlerArgs): boolean {
@@ -218,7 +258,7 @@ export function AnalysisPanel(props: AnalysisPanelProps) {
 
   function onSquareClick({ square }: { square: string }) {
     if (mode !== 'edit') {
-      // Click a piece to see where it can go, then one of those squares to play there; anything else drops it.
+      // An explicitly picked piece takes priority over the destination shortcut.
       if (!game) return
       const sq = square as Square
       const justPicked = pressed.current === sq
@@ -230,7 +270,12 @@ export function AnalysisPanel(props: AnalysisPanelProps) {
         return
       }
       const own = game.get(sq)?.color === game.turn()
-      setPick(own && selected !== sq ? { fen, square: sq } : null)
+      if (own || selected) {
+        setPick(own && selected !== sq ? { fen, square: sq } : null)
+        clearFlash()
+      } else {
+        clickDestination(game, sq, tryPlay)
+      }
       return
     }
     const current = getSquare(placement, square)
@@ -240,8 +285,8 @@ export function AnalysisPanel(props: AnalysisPanelProps) {
   }
 
   function resetLine(start: Side = side) {
-    setLine([])
-    setPly(0)
+    clearFlash()
+    setPlayback({ ply: 0, custom: { moves: [], forkAt: null } })
     setEntry(start)
   }
 
@@ -304,7 +349,10 @@ export function AnalysisPanel(props: AnalysisPanelProps) {
         </button>
         <button
           className={`chip icon-chip${mode === 'edit' ? ' on' : ''}`}
-          onClick={() => setMode(mode === 'edit' ? 'analyze' : 'edit')}
+          onClick={() => {
+            clearFlash()
+            setMode(mode === 'edit' ? 'analyze' : 'edit')
+          }}
           disabled={mode === 'edit' && !check.ok}
           title={mode === 'edit' ? 'Done editing' : 'Edit the position'}
           aria-label={mode === 'edit' ? 'Done editing' : 'Edit the position'}
@@ -331,6 +379,7 @@ export function AnalysisPanel(props: AnalysisPanelProps) {
               onPieceDrag,
               allowDragOffBoard: mode === 'edit',
               squareStyles,
+              squareRenderer: mode === 'analyze' ? flashingSquares(squareStyles) : undefined,
               arrows,
               animationDurationInMs: 150,
               darkSquareStyle: { backgroundColor: 'var(--board-dark)' },
@@ -356,12 +405,18 @@ export function AnalysisPanel(props: AnalysisPanelProps) {
 
       {mode === 'analyze' && (
         <div className="navbar">
-          <button className="icon" onClick={() => setPly(0)} disabled={ply === 0} aria-label="First move">|◀</button>
-          <button className="icon" onClick={() => setPly(ply - 1)} disabled={ply === 0} aria-label="Previous move">◀</button>
-          <button className="icon" onClick={() => setPly(ply + 1)} disabled={ply >= line.length} aria-label="Next move">▶</button>
-          <button className="icon" onClick={() => setPly(line.length)} disabled={ply >= line.length} aria-label="Last move">▶|</button>
+          <button className="icon" onClick={() => seek(() => 0)} disabled={ply === 0} aria-label="First move">|◀</button>
+          <button className="icon" onClick={() => seek((p) => p - 1)} disabled={ply === 0} aria-label="Previous move">◀</button>
+          <button className="icon" onClick={() => seek((p) => p + 1)} disabled={ply >= line.length} aria-label="Next move">▶</button>
+          <button className="icon" onClick={() => seek((_, end) => end)} disabled={ply >= line.length} aria-label="Last move">▶|</button>
           <button className={`icon${menu ? ' on' : ''}`} onClick={() => setMenu(!menu)} aria-label="Menu" aria-expanded={menu}>☰</button>
         </div>
+      )}
+
+      {mode === 'analyze' && forkAt !== null && (
+        <button className="chip back-to-book" onClick={backToBook} aria-keyshortcuts="B">
+          Back to book <kbd aria-hidden="true">B</kbd>
+        </button>
       )}
 
       {menu && mode === 'analyze' && (
@@ -449,7 +504,7 @@ export function AnalysisPanel(props: AnalysisPanelProps) {
               moveList.map((m, i) => (
                 <span key={i}>
                   {m.label && <span className="move-num">{m.label}</span>}
-                  <button className={`move${i + 1 === ply ? ' current' : ''}`} onClick={() => setPly(i + 1)}>{m.san}</button>
+                  <button className={`move${i + 1 === ply ? ' current' : ''}`} onClick={() => seek(() => i + 1)}>{m.san}</button>
                 </span>
               ))
             )}

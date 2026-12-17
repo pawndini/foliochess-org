@@ -1,0 +1,16 @@
+.board-destination-flash {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  box-shadow: inset 0 0 0 4px var(--board-mark-hint);
+  animation: board-destination-flash 280ms ease-in-out 2;
+}
+
+@keyframes board-destination-flash {
+  0%, 100% { opacity: 0; }
+  40%, 60% { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .board-destination-flash { animation: none; }
+}

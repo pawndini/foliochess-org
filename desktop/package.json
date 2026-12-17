@@ -1,0 +1,13 @@
+{
+  "devDependencies": {
+    "electron": "45.7.0",
+    "electron-builder": "26.18.0",
+    "playwright-core": "1.66.0"
+  },
+  "name": "foliochess-desktop",
+  "version": "1.0.0",
+  "main": "main.cjs",
+  "description": "FolioChess desktop reader",
+  "author": "FolioChess contributors",
+  "license": "GPL-3.0-or-later"
+}

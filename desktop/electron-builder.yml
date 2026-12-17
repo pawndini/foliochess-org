@@ -1,0 +1,14 @@
+appId: org.foliochess.desktop
+productName: FolioChess
+directories:
+  output: release
+files:
+  - main.cjs
+  - native-engine.cjs
+  - preload.cjs
+  - site/**/*
+  - LICENSE
+win:
+  target: dir
+  icon: icon.png
+  signExecutable: false
