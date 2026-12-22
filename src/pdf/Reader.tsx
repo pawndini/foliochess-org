@@ -1,9 +1,14 @@
 // The book reader: scrolling pages, manual diagram selection, analysis panel.
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { openPdf, bookText, cropRegion, captionText, orientationFromLabels, type PDFDocumentProxy, type PDFPageProxy } from './pdf'
 import { PageView } from './PageView'
+import { FindInPdf } from './FindInPdf'
+import { PageNavigation } from './PageNavigation'
 import { classic, findDiagramRects, overlaps } from './detect'
 import { AnalysisPanel } from '../analysis/AnalysisPanel'
+import { AnalysisDock } from '../analysis/AnalysisDock'
+import { useAnalysisToggle } from '../analysis/useAnalysisToggle'
+import { EngineMenuButton } from '../analysis/EngineMenuButton'
 import { PanelDivider } from '../PanelDivider'
 import { usePanelWidth } from '../usePanelWidth'
 import { recognizeDiagram, warmUpRecognizer } from '../recognition/recognizer'
@@ -12,10 +17,11 @@ import { timed } from './scanprof'
 import { settled, settleSide, sideFromCaption, sideNote, withMarker } from '../chess/position'
 import type { Diagram, NormRect } from '../chess/types'
 import { buildPageText, markNotation, placeDiagrams } from './textlayer'
+import { buildOcrText, OCR_REVISION, recognizePage } from './ocr'
 import { boardOf, markerReading, readSideMarkers } from './markers'
 import { MARKER_TRUST } from '../recognition/side-marker'
 import { centerMove, gamePgn, highlightMove, linkMoves, reportProblems, unlinkMoves, type MoveLink } from '../epub/moves'
-import { getBook, listDiagrams, putDiagram, deleteDiagram, updateBook, StorageFullError } from '../storage/db'
+import { getBook, listDiagrams, putDiagram, deleteDiagram, updateBook, StorageFullError, listOcrPages, putOcrPage } from '../storage/db'
 import { PuzzleBook, PuzzleErrorBoundary } from '../puzzles/PuzzleBook'
 import { buildPuzzles, readBook, readOutline, type BookRead, type Puzzle } from '../puzzles/book'
 import '../puzzles/puzzles.css'
@@ -24,11 +30,14 @@ interface Props {
   bookHash: string
   /** The pages, or the book's diagrams as puzzles. */
   mode: 'book' | 'puzzles'
+  panelOpen: boolean
+  setPanelOpen: (open: boolean) => void
   onMode: (m: 'book' | 'puzzles') => void
   onExit: () => void
+  onTitleChange?: (bookHash: string, title: string) => void
 }
 
-export function Reader({ bookHash, mode, onMode, onExit }: Props) {
+export function Reader({ bookHash, mode, panelOpen, setPanelOpen, onMode, onExit, onTitleChange }: Props) {
   const [doc, setDoc] = useState<PDFDocumentProxy | null>(null)
   const [title, setTitle] = useState('')
   const [aspect, setAspect] = useState(1.414)
@@ -37,9 +46,6 @@ export function Reader({ bookHash, mode, onMode, onExit }: Props) {
   // Mirror of `diagrams` for long-running loops, which would otherwise see stale state.
   const diagramsRef = useRef<Diagram[]>([])
   const [active, setActive] = useState<{ diagram: Diagram; startInEdit: boolean } | null>(null)
-  // The analysis window stays docked beside the book on wide screens (like a
-  // study board); on phones it opens as a sheet when a diagram is double-tapped.
-  const [panelOpen, setPanelOpen] = useState(() => localStorage.getItem('reader.panel') !== 'off')
   const [wide, setWide] = useState(() => window.matchMedia('(min-width: 821px)').matches)
   const [panelWidth, setPanelWidth] = usePanelWidth()
   const [selecting, setSelecting] = useState(false)
@@ -48,6 +54,8 @@ export function Reader({ bookHash, mode, onMode, onExit }: Props) {
   const [scanning, setScanning] = useState(false)
   const [zoom, setZoom] = useState(1)
   const [current, setCurrent] = useState(1)
+  const [finding, setFinding] = useState(false)
+  const findButton = useRef<HTMLButtonElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
   const [viewWidth, setViewWidth] = useState(800)
   const restored = useRef(false)
@@ -57,6 +65,11 @@ export function Reader({ bookHash, mode, onMode, onExit }: Props) {
   // Selectable text for every page, and the moves linked in it.
   const [layers, setLayers] = useState<HTMLDivElement[]>([])
   const layersRef = useRef<HTMLDivElement[]>([])
+  const pendingOcr = useRef(new Set<number>())
+  const ocrTask = useRef<AbortController | null>(null)
+  const [ocrAvailable, setOcrAvailable] = useState(false)
+  const [ocrProgress, setOcrProgress] = useState<{ done: number; total: number } | null>(null)
+  const [ocrMessage, setOcrMessage] = useState('')
   const links = useRef(new WeakMap<Element, MoveLink>())
   const [moveView, setMoveView] = useState<{ link: MoveLink; n: number } | null>(null)
   const movePress = useRef<{ x: number; y: number } | null>(null)
@@ -93,6 +106,10 @@ export function Reader({ bookHash, mode, onMode, onExit }: Props) {
     }
   }, [bookHash])
 
+  useEffect(() => {
+    onTitleChange?.(bookHash, title)
+  }, [bookHash, onTitleChange, title])
+
   // Build the text of every page in the background (the page in view first), then link the moves.
   useEffect(() => {
     if (!doc) return
@@ -114,6 +131,15 @@ export function Reader({ bookHash, mode, onMode, onExit }: Props) {
       }
       // The game's notation, where the book sets it in a font of its own that isn't named bold (a scan).
       markNotation(built)
+      const saved = await listOcrPages(bookHash).catch(() => [])
+      if (stopped) return
+      pendingOcr.current = new Set(built.flatMap((layer, i) => layer.dataset.page && !layer.textContent?.trim() ? [i + 1] : []))
+      for (const { page, words, aspect, revision } of saved) {
+        if (!pendingOcr.current.has(page)) continue
+        built[page - 1] = buildOcrText(page, words, aspect)
+        if (revision === OCR_REVISION) pendingOcr.current.delete(page)
+      }
+      setOcrAvailable(!!window.folioChessOcr && pendingOcr.current.size > 0)
       layersRef.current = built
       ;(window as unknown as { __layers?: HTMLDivElement[] }).__layers = built
       setLayers(built)
@@ -121,9 +147,52 @@ export function Reader({ bookHash, mode, onMode, onExit }: Props) {
     })()
     return () => {
       stopped = true
+      ocrTask.current?.abort()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [doc])
+
+  async function runOcr() {
+    if (!doc || !window.folioChessOcr || ocrTask.current || !pendingOcr.current.size) return
+    const controller = new AbortController()
+    ocrTask.current = controller
+    const order = [...pendingOcr.current].sort((a, b) => Number(a < current) - Number(b < current) || a - b)
+    let done = 0
+    let unpublished = 0
+    const publish = async () => {
+      unpublished = 0
+      setLayers([...layersRef.current])
+      await relinkAll()
+    }
+    setOcrMessage('')
+    setOcrProgress({ done, total: order.length })
+    try {
+      for (const number of order) {
+        controller.signal.throwIfAborted()
+        const page = await doc.getPage(number)
+        const result = await recognizePage(page, controller.signal)
+        controller.signal.throwIfAborted()
+        await putOcrPage({ bookHash, page: number, revision: OCR_REVISION, ...result })
+        layersRef.current[number - 1] = buildOcrText(number, result.words, result.aspect)
+        pendingOcr.current.delete(number)
+        unpublished++
+        setOcrProgress({ done: ++done, total: order.length })
+        if (done === 1 || unpublished >= 8) await publish()
+      }
+      setOcrMessage(`OCR complete · ${done} ${done === 1 ? 'page' : 'pages'} processed`)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      setOcrMessage(controller.signal.aborted ? `OCR stopped · ${done} pages saved` : `OCR stopped on page ${order[done] ?? order.at(-1)}. ${message}`)
+    } finally {
+      try {
+        if (unpublished) await publish()
+      } finally {
+        ocrTask.current = null
+        setOcrProgress(null)
+        setOcrAvailable(pendingOcr.current.size > 0)
+      }
+    }
+  }
 
   /** Finds the moves in the whole book again (after diagrams change), fixing diagrams the games show were misread. */
   const linking = useRef(Promise.resolve())
@@ -233,12 +302,45 @@ export function Reader({ bookHash, mode, onMode, onExit }: Props) {
 
   const pageWidth = Math.round(Math.min(viewWidth - 24, 900) * zoom)
 
+  function goToPage(page: number) {
+    if (!doc || !Number.isInteger(page) || page < 1 || page > doc.numPages) return
+    setCurrent(page)
+    scrollRef.current?.querySelector(`[data-page="${page}"]`)?.scrollIntoView({ block: 'start', inline: 'nearest' })
+  }
+
+  useEffect(() => {
+    if (!doc || mode !== 'book') return
+    function find(e: KeyboardEvent) {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+        e.preventDefault()
+        setFinding(true)
+        const input = document.querySelector<HTMLInputElement>('.pdf-find input')
+        input?.focus()
+        input?.select()
+      }
+    }
+    window.addEventListener('keydown', find)
+    return () => window.removeEventListener('keydown', find)
+  }, [doc, mode])
+
   // Where the reader is, as a share of the whole book, so the same spot stays in view when the pages
   // change size (zoom, or dragging the panel divider).
   const scrollShare = useRef<number | null>(null)
   const onScroll = () => {
     const el = scrollRef.current
-    if (el) scrollShare.current = el.scrollTop / el.scrollHeight
+    if (!el) return
+    scrollShare.current = el.scrollTop / el.scrollHeight
+    if (!restored.current || !el.children.length) return
+    // Use a point near the top of the viewport so tall zoomed-in pages count as visible too.
+    const readingLine = el.getBoundingClientRect().top + el.clientHeight / 4
+    let first = 0
+    let last = el.children.length - 1
+    while (first < last) {
+      const mid = Math.floor((first + last) / 2)
+      if (el.children[mid].getBoundingClientRect().bottom <= readingLine) first = mid + 1
+      else last = mid
+    }
+    setCurrent(first + 1)
   }
   useLayoutEffect(() => {
     const el = scrollRef.current
@@ -253,16 +355,11 @@ export function Reader({ bookHash, mode, onMode, onExit }: Props) {
     el?.scrollIntoView()
   }, [doc, current, mode])
 
-  const saveProgress = useRef<number | undefined>(undefined)
-  const onVisible = useCallback(
-    (n: number) => {
-      if (!restored.current) return
-      setCurrent(n)
-      window.clearTimeout(saveProgress.current)
-      saveProgress.current = window.setTimeout(() => updateBook(bookHash, { lastPage: n }), 800)
-    },
-    [bookHash],
-  )
+  useEffect(() => {
+    if (!restored.current || mode !== 'book') return
+    const timer = window.setTimeout(() => updateBook(bookHash, { lastPage: current }), 800)
+    return () => window.clearTimeout(timer)
+  }, [bookHash, current, mode])
 
   const byPage = useMemo(() => {
     const m = new Map<number, Diagram[]>()
@@ -542,9 +639,6 @@ export function Reader({ bookHash, mode, onMode, onExit }: Props) {
   }, [doc])
 
   useEffect(() => {
-    localStorage.setItem('reader.panel', panelOpen ? 'on' : 'off')
-  }, [panelOpen])
-  useEffect(() => {
     const mq = window.matchMedia('(min-width: 821px)')
     const on = () => setWide(mq.matches)
     mq.addEventListener('change', on)
@@ -552,12 +646,16 @@ export function Reader({ bookHash, mode, onMode, onExit }: Props) {
   }, [])
 
   function closePanel() {
-    if (wide) setPanelOpen(false)
-    else {
+    setPanelOpen(false)
+    if (!wide) {
       setActive(null)
       setMoveView(null)
     }
   }
+
+  const puzzling = mode === 'puzzles'
+  const showPanel = !puzzling && panelOpen
+  const analysisToggle = useAnalysisToggle(showPanel, showPanel ? closePanel : () => setPanelOpen(true))
 
   async function saveCorrection(d: Diagram, next: Pick<Diagram, 'placement' | 'sideToMove' | 'orientation'>) {
     const updated: Diagram = {
@@ -597,9 +695,8 @@ export function Reader({ bookHash, mode, onMode, onExit }: Props) {
   }
 
   const d = active?.diagram
-  const puzzling = mode === 'puzzles'
-  const showPanel = !puzzling && (wide ? panelOpen : !!active || !!moveView)
   const note = d ? sideNote(d) : ''
+  const leadingButton = onTitleChange ? <EngineMenuButton /> : <button onClick={onExit} aria-label="Back to library">← Library</button>
 
   const modeSwitch = (
     <div className="mode-switch" role="group" aria-label="View">
@@ -617,8 +714,8 @@ export function Reader({ bookHash, mode, onMode, onExit }: Props) {
     return (
       <div className="reader">
         <header className="topbar">
-          <button onClick={onExit} aria-label="Back to library">← Library</button>
-          <div className="title" title={title}>{title}</div>
+          {leadingButton}
+          {!onTitleChange && <div className="title" title={title}>{title}</div>}
           <div className="topbar-tools">{modeSwitch}</div>
         </header>
         {doc ? (
@@ -637,30 +734,40 @@ export function Reader({ bookHash, mode, onMode, onExit }: Props) {
       className={`reader${showPanel ? ' with-panel' : ''}`}
       style={wide ? ({ '--panel-w': `${panelWidth}px` } as React.CSSProperties) : undefined}
     >
-      <header className="topbar">
-        <button onClick={onExit} aria-label="Back to library">← Library</button>
-        <div className="title" title={title}>{title}</div>
+      <header className="pdf-toolbar">
+        <div className="topbar">
+        {leadingButton}
+        {!onTitleChange && <div className="title" title={title}>{title}</div>}
         <div className="topbar-tools">
           {modeSwitch}
-          <span className="muted small">{doc ? `${current} / ${doc.numPages}` : 'Loading…'}</span>
-          <button onClick={() => setZoom((z) => Math.max(0.5, +(z - 0.15).toFixed(2)))} aria-label="Zoom out">−</button>
-          <button onClick={() => setZoom((z) => Math.min(3, +(z + 0.15).toFixed(2)))} aria-label="Zoom in">+</button>
-          <button onClick={scanPage} disabled={!doc || scanning || selecting || (!!progress && !paused)} title="Search the page in view again">
-            {scanning ? 'Scanning…' : '⌕ Find diagrams'}
-          </button>
+          {doc && <PageNavigation current={current} total={doc.numPages} onNavigate={goToPage} />}
+          <div className="pdf-zoom" role="group" aria-label="Page zoom">
+            <button onClick={() => setZoom((z) => Math.max(0.5, z - 0.25))} disabled={!doc || zoom <= 0.5} aria-label="Zoom out">−</button>
+            <button onClick={() => setZoom(1)} disabled={!doc} aria-label="Reset zoom" title="Reset zoom">{Math.round(zoom * 100)}%</button>
+            <button onClick={() => setZoom((z) => Math.min(3, z + 0.25))} disabled={!doc || zoom >= 3} aria-label="Zoom in">+</button>
+          </div>
+          <button ref={findButton} disabled={!doc} aria-pressed={finding} onClick={() => setFinding(!finding)} title="Find in PDF (Ctrl+F)">Find text</button>
+          {window.folioChessOcr && (ocrAvailable || (doc && layersRef.current.length < doc.numPages)) && <button
+            disabled={!ocrAvailable} onClick={() => ocrTask.current ? ocrTask.current.abort() : void runOcr()}
+            title="Recognize text on scanned pages, starting with this page">{ocrProgress ? 'Stop OCR' : 'Run OCR'}</button>}
+          <div className="pdf-diagram-tools">
+            <button onClick={scanPage} disabled={!doc || scanning || selecting || (!!progress && !paused)} title="Search the page in view again">
+              {scanning ? 'Scanning…' : '⌕ Find diagrams'}
+            </button>
+            {analysisToggle}
+          </div>
           <button className={selecting ? 'primary' : ''} onClick={() => setSelecting(!selecting)} disabled={!doc}>
             {selecting ? 'Cancel' : '⬚ Select diagram'}
           </button>
-          <button
-            role="switch"
-            aria-checked={panelOpen}
-            className={`switch wide-only${panelOpen ? ' on' : ''}`}
-            onClick={() => setPanelOpen(!panelOpen)}
-          >
-            <span className="switch-track"><span className="switch-knob" /></span>
-            <span>Analysis window</span>
-          </button>
         </div>
+        </div>
+        {finding && doc && <FindInPdf layers={layers} ready={layersRef.current.length === doc.numPages} linkRun={linkRun}
+          scrollRef={scrollRef} onClose={() => { setFinding(false); findButton.current?.focus() }} />}
+        {(ocrProgress || ocrMessage) && <div className="progress" role="status">
+          {ocrProgress && <div className="progress-bar" style={{ width: `${100 * ocrProgress.done / ocrProgress.total}%` }} />}
+          <span>{ocrProgress ? `Reading scanned text · ${ocrProgress.done} of ${ocrProgress.total} pages` : ocrMessage}</span>
+          {!ocrProgress && <button aria-label="Dismiss OCR status" onClick={() => setOcrMessage('')}>×</button>}
+        </div>}
       </header>
 
       {progress && (
@@ -703,71 +810,65 @@ export function Reader({ bookHash, mode, onMode, onExit }: Props) {
                 setActive({ diagram: x, startInEdit: false })
                 setPanelOpen(true)
               }}
-              onVisible={onVisible}
               textLayer={layers[n - 1]}
             />
           ))}
       </div>
 
       {showPanel && wide && <PanelDivider width={panelWidth} onChange={setPanelWidth} />}
-      {showPanel && (
-        <aside className="panel">
-          {moveView && !d ? (
-            <AnalysisPanel
-              key={`mv:${moveView.n}`}
-              placement={moveView.link.startFen.split(' ')[0]}
-              sideToMove={moveView.link.startFen.split(' ')[1] === 'b' ? 'b' : 'w'}
-              orientation="white"
-              startFen={moveView.link.startFen}
-              initialLine={moveView.link.sans.slice()}
-              initialPly={moveView.link.ply}
-              onPlyChange={(p) => {
-                const hit = highlightMove(layersRef.current, links.current, moveView.link.sans, p)
-                // On a page whose text isn't attached yet: bring that page into view (gliding for a step of one
-                // move), then center the move once its text has attached (within a couple of seconds; otherwise the
-                // page stays in view).
-                if (hit && !hit.el.isConnected) {
-                  const { el, step } = hit
-                  const page = layersRef.current.findIndex((l) => l?.contains(el)) + 1
-                  scrollRef.current?.querySelector(`[data-page="${page}"]`)?.scrollIntoView({ block: 'start', behavior: step ? 'smooth' : 'auto' })
-                  const t0 = performance.now()
-                  const wait = () => {
-                    if (el.isConnected) centerMove(el, step)
-                    else if (performance.now() - t0 < 2500) requestAnimationFrame(wait)
-                  }
-                  requestAnimationFrame(wait)
+      {showPanel && <AnalysisDock>
+        {moveView && !d ? (
+          <AnalysisPanel
+            key={`mv:${moveView.n}`}
+            placement={moveView.link.startFen.split(' ')[0]}
+            sideToMove={moveView.link.startFen.split(' ')[1] === 'b' ? 'b' : 'w'}
+            orientation="white"
+            startFen={moveView.link.startFen}
+            initialLine={moveView.link.sans.slice()}
+            initialPly={moveView.link.ply}
+            onPlyChange={(p) => {
+              const hit = highlightMove(layersRef.current, links.current, moveView.link.sans, p)
+              // On a page whose text isn't attached yet: bring that page into view (gliding for a step of one
+              // move), then center the move once its text has attached (within a couple of seconds; otherwise the
+              // page stays in view).
+              if (hit && !hit.el.isConnected) {
+                const { el, step } = hit
+                const page = layersRef.current.findIndex((l) => l?.contains(el)) + 1
+                scrollRef.current?.querySelector(`[data-page="${page}"]`)?.scrollIntoView({ block: 'start', behavior: step ? 'smooth' : 'auto' })
+                const t0 = performance.now()
+                const wait = () => {
+                  if (el.isConnected) centerMove(el, step)
+                  else if (performance.now() - t0 < 2500) requestAnimationFrame(wait)
                 }
-              }}
-              subtitle={`${moveView.link.label} · ${moveView.link.main ? 'from the game' : 'from a note'}`}
-              game={moveGame}
-              onClose={closePanel}
-            />
-          ) : d ? (
-            <AnalysisPanel
-              key={`${d.id}:${d.updatedAt}`}
-              placement={d.placement}
-              sideToMove={d.sideToMove}
-              orientation={d.orientation}
-              confidences={d.corrected ? undefined : d.confidences}
-              subtitle={`Page ${d.page} · ${note}`}
-              startInEdit={active.startInEdit}
-              onSave={(next) => saveCorrection(d, next)}
-              onDelete={() => removeDiagram(d)}
-              onClose={closePanel}
-              report={{ book: title, page: d.page }}
-            />
-          ) : (
-            <AnalysisPanel
-              key="start"
-              placement="rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR"
-              sideToMove="w"
-              orientation="white"
-              subtitle="Double-tap a diagram in the book to load it here"
-              onClose={closePanel}
-            />
-          )}
-        </aside>
-      )}
+                requestAnimationFrame(wait)
+              }
+            }}
+            subtitle={`${moveView.link.label} · ${moveView.link.main ? 'from the game' : 'from a note'}`}
+            game={moveGame}
+          />
+        ) : d ? (
+          <AnalysisPanel
+            key={`${d.id}:${d.updatedAt}`}
+            placement={d.placement}
+            sideToMove={d.sideToMove}
+            orientation={d.orientation}
+            confidences={d.corrected ? undefined : d.confidences}
+            subtitle={`Page ${d.page} · ${note}`}
+            startInEdit={active.startInEdit}
+            onSave={(next) => saveCorrection(d, next)}
+            onDelete={() => removeDiagram(d)}
+            report={{ book: title, page: d.page }}
+          />
+        ) : (
+          <AnalysisPanel
+            key="start"
+            placement="rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR"
+            sideToMove="w"
+            orientation="white"
+            subtitle="Double-tap a diagram in the book to load it here"
+          />
+        )}
+      </AnalysisDock>}
     </div>
   )
 }

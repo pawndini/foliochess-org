@@ -115,7 +115,7 @@ export function Library({ onOpen }: { onOpen: (hash: string) => void }) {
   }
 
   async function remove(b: BookSummary) {
-    if (!confirm(`Remove "${b.name}" and its diagrams from this device?`)) return
+    if (!confirm(`Remove "${b.name}" from your FolioChess library?\n\nThis removes the library copy, saved diagrams, and reading and puzzle progress. The original file stays in its current folder.`)) return
     await deleteBook(b.hash)
     setBooks(await listBooks())
   }
@@ -216,7 +216,7 @@ export function Library({ onOpen }: { onOpen: (hash: string) => void }) {
                         <strong>{b.name}</strong>
                         <span className="mono meta">{b.format === 'epub' ? 'EPUB' : 'PDF'} · {mb(b.size)}</span>
                       </div>
-                      <button className="trash" aria-label={`Remove ${b.name}`} onClick={() => remove(b)}>
+                      <button className="trash" aria-label={`Remove ${b.name} from library`} title="Remove from library" onClick={() => remove(b)}>
                         <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden>
                           <path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
                         </svg>

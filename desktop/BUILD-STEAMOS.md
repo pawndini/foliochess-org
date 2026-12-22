@@ -7,10 +7,12 @@ npm ci
 npm run build
 cd desktop
 npm ci --ignore-scripts
+npm ci --prefix steamos-ocr --ignore-scripts
 mkdir -p linux-app
 cp main.cjs preload.cjs native-engine.cjs package.json linux-app/
 cp ../LICENSE linux-app/
 cp -R ../dist linux-app/site
+node steamos-ocr/stage.cjs linux-app/site
 ./node_modules/.bin/asar pack linux-app app.asar
 ```
 

@@ -8,6 +8,7 @@ export interface EngineTransport {
 declare global {
   interface Window {
     folioChessEngine?: {
+      openMenu?(x: number, y: number): void
       selected(): string | null
       onSelection(callback: (name: string | null) => void): () => void
       start(callback: (message: NativeEngineMessage) => void): EngineTransport

@@ -32,9 +32,10 @@ export function EngineBox({ fen, on, lines, depth, onPlay, children }: {
           role="switch"
           aria-checked={on}
           aria-label="Engine"
-          className={`switch${on ? ' on' : ''}`}
+          className={`switch engine-toggle${on ? ' on' : ''}`}
           onClick={() => setEngineOn(!on)}
         >
+          <span>Engine</span>
           <span className="switch-track"><span className="switch-knob" /></span>
         </button>
       </div>

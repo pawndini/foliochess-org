@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, net, session, shell } = require('electron')
+const { app, BrowserWindow, ipcMain, Menu, net, session, shell } = require('electron')
 const { readdirSync } = require('node:fs')
 const path = require('node:path')
 const { pathToFileURL } = require('node:url')
@@ -90,12 +90,24 @@ if (!app.requestSingleInstanceLock()) {
     app.setAppUserModelId('org.foliochess.desktop')
     registerSite()
     const reader = openReader()
+    if (process.platform === 'win32') require('./native-ocr.cjs').setupNativeOcr(ipcMain, reader, origin)
     const engineMenu = setupNativeEngine({
       reader,
       configFile: path.join(app.getPath('userData'), 'engine.json'),
       origin,
     })
     Menu.setApplicationMenu(Menu.buildFromTemplate([{ label: 'Engine', submenu: engineMenu }]))
+    reader.setAutoHideMenuBar(true)
+    reader.setMenuBarVisibility(false)
+    ipcMain.on('uci:menu', (event, x, y) => {
+      if (reader.isDestroyed() || event.sender !== reader.webContents ||
+          event.senderFrame !== reader.webContents.mainFrame || !event.senderFrame.url.startsWith(`${origin}/`) ||
+          !Number.isInteger(x) || !Number.isInteger(y)) return
+      const [width, height] = reader.getContentSize()
+      if (x >= 0 && y >= 0 && x < width && y < height) {
+        Menu.getApplicationMenu()?.items[0].submenu?.popup({ window: reader, x, y })
+      }
+    })
     reader.loadURL(origin)
     app.on('second-instance', () => {
       if (reader.isDestroyed()) return

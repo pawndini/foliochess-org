@@ -32,7 +32,6 @@ export interface AnalysisPanelProps {
   startInEdit?: boolean
   onSave?: (next: { placement: string; sideToMove: Side; orientation: Orientation }) => void
   onDelete?: () => void
-  onClose: () => void
   /** Set for a diagram from a book: enables "Report a misread". */
   report?: { book?: string; page?: number }
   /** A full FEN for the start position (keeps castling rights and move numbers from a game). */
@@ -196,7 +195,7 @@ export function AnalysisPanel(props: AnalysisPanelProps) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const target = e.target
-      if (mode !== 'analyze' || (target instanceof HTMLElement &&
+      if (e.defaultPrevented || mode !== 'analyze' || (target instanceof HTMLElement &&
           (target.isContentEditable || target.closest('input, textarea, select')))) return
       if (e.key === 'Escape') {
         setPick(null)
@@ -330,13 +329,12 @@ export function AnalysisPanel(props: AnalysisPanelProps) {
 
   return (
     <div className="analysis">
-      <header className="analysis-head">
+      {(mode === 'edit' || props.subtitle) && <div className="analysis-head">
         <div className="analysis-title">
-          <strong>{mode === 'edit' ? 'Edit position' : 'Analysis'}</strong>
+          {mode === 'edit' && <strong>Edit position</strong>}
           {props.subtitle && <span className="muted small">{props.subtitle}</span>}
         </div>
-        <button className="icon" aria-label="Close the analysis window" onClick={props.onClose}>✕</button>
-      </header>
+      </div>}
 
       <div className="analysis-controls">
         <Switch on={side === 'w'} onChange={(w) => setSideToMove(w ? 'w' : 'b')} label={side === 'w' ? 'White to play' : 'Black to play'} />

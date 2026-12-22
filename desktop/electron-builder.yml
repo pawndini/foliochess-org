@@ -5,6 +5,8 @@ directories:
 files:
   - main.cjs
   - native-engine.cjs
+  - native-ocr.cjs
+  - windows-ocr.ps1
   - preload.cjs
   - site/**/*
   - LICENSE

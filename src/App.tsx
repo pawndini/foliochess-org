@@ -1,8 +1,10 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { Library } from './library/Library'
 import { BookView } from './BookView'
 import { InfoPage, type InfoPageName } from './info/InfoPage'
 import { onStorageBlocked } from './storage/db'
+import { nativeEngine } from './analysis/nativeEngine'
+import { EngineMenuButton } from './analysis/EngineMenuButton'
 
 // Minimal hash routing so the back button and reloads work on any static host:
 //   #/            library
@@ -26,6 +28,10 @@ export default function App() {
   const [page, setPage] = useState<InfoPageName | null>(readPage)
   const [mode, setMode] = useState(readMode)
   const [hash, setHash] = useState(location.hash)
+  const [panelOpen, setPanelOpen] = useState(() => !!nativeEngine?.openMenu || window.matchMedia('(min-width: 821px)').matches)
+  const [desktopTitle, setDesktopTitle] = useState<{ bookHash: string; title: string } | null>(null)
+  const showBookTitle = useCallback((bookHash: string, title: string) => setDesktopTitle({ bookHash, title }), [])
+  const goToLibrary = () => (location.hash = '#/')
 
   useEffect(() => {
     const on = () => {
@@ -46,8 +52,11 @@ export default function App() {
       key={book}
       bookHash={book}
       mode={mode}
+      panelOpen={panelOpen}
+      setPanelOpen={setPanelOpen}
+      onTitleChange={nativeEngine?.openMenu ? showBookTitle : undefined}
       onMode={(m) => (location.hash = `#/book/${book}${m === 'puzzles' ? '/puzzles' : ''}`)}
-      onExit={() => (location.hash = '#/')}
+      onExit={goToLibrary}
     />
   ) : (
     <Library onOpen={(h) => (location.hash = `#/book/${h}`)} />
@@ -55,9 +64,39 @@ export default function App() {
   return (
     <>
       <StorageBlocked />
-      {content}
+      {nativeEngine && <ChangesSavedNotice />}
+      {nativeEngine?.openMenu ? (
+        <div className="desktop-shell">
+          <div className="desktop-tools">
+            {book ? <button onClick={goToLibrary} aria-label="Back to library">← Library</button> : <EngineMenuButton />}
+            {desktopTitle?.bookHash === book && <div className="desktop-book-title" title={desktopTitle.title}>{desktopTitle.title}</div>}
+          </div>
+          <div className="desktop-content">{content}</div>
+        </div>
+      ) : content}
     </>
   )
+}
+
+function ChangesSavedNotice() {
+  const [notice, setNotice] = useState<number | null>(null)
+  useEffect(() => {
+    let timer: number | undefined
+    let id = 0
+    const unsubscribe = nativeEngine?.onSelection(() => {
+      window.clearTimeout(timer)
+      setNotice(++id)
+      timer = window.setTimeout(() => setNotice(null), 3200)
+    })
+    return () => {
+      window.clearTimeout(timer)
+      unsubscribe?.()
+    }
+  }, [])
+
+  return <div role="status" aria-live="polite">
+    {notice !== null && <div key={notice} className="changes-saved"><span aria-hidden="true">✓</span> Changes Saved</div>}
+  </div>
 }
 
 /** Shown while the site's storage waits for an older FolioChess tab to close (a new version updates it). */

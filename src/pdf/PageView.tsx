@@ -16,7 +16,6 @@ interface Props {
   busyRect: NormRect | null
   onSelect: (page: PDFPageProxy, rect: NormRect) => void
   onOpen: (diagram: Diagram) => void
-  onVisible: (pageNumber: number) => void
   /** The page's invisible, selectable text (built by the reader, moves already linked). */
   textLayer?: HTMLDivElement
 }
@@ -46,16 +45,7 @@ export function PageView(props: Props) {
       { root: scrollingAncestor(el), rootMargin: '150% 0px' },
     )
     io.observe(el)
-    const visible = new IntersectionObserver(
-      ([entry]) => entry.isIntersecting && props.onVisible(pageNumber),
-      { threshold: 0.5 },
-    )
-    visible.observe(el)
-    return () => {
-      io.disconnect()
-      visible.disconnect()
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    return () => io.disconnect()
   }, [pageNumber])
 
   useEffect(() => {

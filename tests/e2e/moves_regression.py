@@ -152,6 +152,40 @@ def quoted_line_before_score(pg):
     check('the quoted reply is still playable as a variation',
           any(m['label'] == '2...d6' and not m.get('main') and not m.get('bad') for m in res['moves']), res['moves'])
 
+    res = link(pg, """
+      <p><b>1.d4 Nf6 2.Nf3 c5 3.d5 e6 4.Nc3 exd5 5.Nxd5 Nxd5 6.Qxd5 Be7 7.e4 Nc6 8.Bc4 O-O
+      9.O-O d6 10.c3 Be6 11.Qd3 Qd7 12.Bf4 Rad8 13.Rad1 Kh8 14.Rfe1 f5 15.Ng5 Bxc4
+      16.Qxc4 Bxg5 17.Bxg5 Rde8 18.Qxc5 Re5?</b></p>
+      <p>Another possibility is 18...fxe4 19.<b>Rxd6 Qf7</b> with a threat, but 20.<b>Be3 Qxa2 21.Qb5</b> keeps the advantage.</p>
+      <p><b>19.Qxd6 Qxd6 20.Rxd6 f4 21.Rd5 h6 22.Rxe5 Nxe5 23.Be7 Re8 24.Bd6 Nd3 25.Re2 Nc1</b></p>
+      <p><b>26.Rc2</b></p>
+    """)
+    expected = ('d4 Nf6 Nf3 c5 d5 e6 Nc3 exd5 Nxd5 Nxd5 Qxd5 Be7 e4 Nc6 Bc4 O-O O-O d6 c3 Be6 Qd3 Qd7 '
+                'Bf4 Rad8 Rad1 Kh8 Rfe1 f5 Ng5 Bxc4 Qxc4 Bxg5 Bxg5 Rde8 Qxc5 Re5 Qxd6 Qxd6 Rxd6 f4 '
+                'Rd5 h6 Rxe5 Nxe5 Be7 Re8 Bd6 Nd3 Re2 Nc1 Rc2').split()
+    check_line(pg, res, 'compact numbered captures in the printed score', START, 0, expected, {35: 'e8e5'})
+    check('a legal continuation of the commentary stays on its branch',
+          any(m['label'] == '19.Rxd6' and not m.get('main') and m['sans'][-2:] == ['fxe4', 'Rxd6']
+              for m in res['moves']), res['moves'])
+
+
+def printed_pdf_scores(pg):
+    score = '<p><b>1.e4 e5 2.Nf3 Nc6 3.Bb5 a6 4.Ba4 Nf6</b></p>'
+    expected = ['e4', 'e5', 'Nf3', 'Nc6', 'Bb5', 'a6', 'Ba4', 'Nf6']
+    for result in ['<p><b>½–½</b></p>', '<p>The players agreed a draw after 4...Nf6.</p>']:
+        sealed = link(pg, score + result + '<p><b>5.O-O Be7</b> would be a normal continuation.</p>', pdf=True)
+        check_line(pg, sealed, 'PDF arrows stop at the printed game result', START, 0, expected)
+        after = [m for m in sealed['moves'] if m.get('label') == '5.O-O']
+        check('a playable continuation after the result stays a note', bool(after) and not after[0]['main'], after)
+
+    board = {'excerpt.png': {'placement': '6k1/5ppp/pb2p3/1p2P3/1P2bPnP/P1r5/1B4QP/R4R1K'}}
+    res = link(pg, '<img src="excerpt.png"/>' + score + '<p><b>½–½</b></p>'
+               '<p><b>First Player – Second Player</b></p><p>Tournament</p><p><b>25...Rh3!!</b></p>', board, pdf=True)
+    excerpt = [m for m in res['moves'] if m.get('label') == '25...Rh3']
+    check('a new game excerpt can use its unused diagram above the preceding game',
+          len(excerpt) == 1 and excerpt[0]['main'] and excerpt[0]['sans'] == ['Rh3']
+          and excerpt[0]['start'].startswith(board['excerpt.png']['placement'] + ' b '), excerpt)
+
 
 def notation(pg):
     print('Notation: numbers, spacing, line breaks, castling, en passant, disambiguation, annotations')
@@ -577,6 +611,7 @@ with sync_playwright() as p:
     notation(pg)
     bold_commentary_branch(pg)
     quoted_line_before_score(pg)
+    printed_pdf_scores(pg)
     errors(pg)
     later_game(pg)
     misprints(pg)

@@ -45,6 +45,10 @@ const PUA = /[-]/g
 export async function buildPageText(page: PDFPageProxy, text: Promise<TextContent>): Promise<HTMLDivElement> {
   const vp = page.getViewport({ scale: 1 })
   const content = await text
+  const layer = document.createElement('div')
+  layer.className = 'textLayer'
+  layer.dataset.page = String(page.pageNumber)
+  if (!content.items.some((item) => 'str' in item && item.str.trim())) return layer
   // Loads the page's fonts, so their names are known.
   const ops = await page.getOperatorList().catch(() => null)
   const fonts = new Map<string, { bold: boolean; figurine: boolean; name: string }>()
@@ -110,8 +114,6 @@ export async function buildPageText(page: PDFPageProxy, text: Promise<TextConten
     if (measured > 0 && it.w > 0) it.scale = (it.w * 100) / (measured * it.h)
   }
 
-  const layer = document.createElement('div')
-  layer.className = 'textLayer'
   let par: HTMLDivElement | null = null
   let prev: Item | null = null
   let lineLeft = 0
@@ -154,7 +156,6 @@ export async function buildPageText(page: PDFPageProxy, text: Promise<TextConten
     lastSpan = span
     prev = it
   }
-  layer.dataset.page = String(page.pageNumber)
   // A scanned page: its text is what an OCR engine read, figurines and all (see src/chess/ocr.ts).
   if (ops && scanned(ops, vp.width, vp.height)) layer.dataset.ocr = '1'
   return layer
@@ -227,7 +228,8 @@ export function placeDiagrams(layer: HTMLDivElement, diagrams: Diagram[]) {
   for (const s of layer.querySelectorAll<HTMLElement>(':scope > div > *')) {
     const x = parseFloat(s.style.left) / 100
     const y = parseFloat(s.style.top) / 100
-    const inside = !!layer.dataset.ocr && diagrams.some((d) => x > d.rect.x - 0.005 && x < d.rect.x + d.rect.w && y > d.rect.y - 0.005 && y < d.rect.y + d.rect.h - 0.005)
+    // A misdetected diagram can overlap a score that already replays legally from its printed first move.
+    const inside = !!layer.dataset.ocr && !s.dataset.checkedOcr && diagrams.some((d) => x > d.rect.x - 0.005 && x < d.rect.x + d.rect.w && y > d.rect.y - 0.005 && y < d.rect.y + d.rect.h - 0.005)
     if (inside) s.dataset.board = '1'
     else delete s.dataset.board
   }

@@ -3,6 +3,7 @@
 // same book (or a copy of it) finds its diagrams without re-processing.
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb'
 import type { Diagram } from '../chess/types'
+import type { OcrWord } from '../pdf/ocr'
 
 export interface BookRecord {
   hash: string
@@ -44,10 +45,19 @@ export interface PuzzleProgress {
   records: Record<string, PuzzleRecord>
 }
 
+interface OcrPage {
+  bookHash: string
+  page: number
+  aspect: number
+  words: OcrWord[]
+  revision?: number
+}
+
 interface ReaderDB extends DBSchema {
   books: { key: string; value: BookRecord }
   diagrams: { key: string; value: Diagram; indexes: { byBook: string } }
   puzzles: { key: string; value: PuzzleProgress }
+  ocrPages: { key: [string, number]; value: OcrPage; indexes: { byBook: string } }
 }
 
 /** Thrown when the browser refuses to save because this device is out of space. */
@@ -98,7 +108,7 @@ export function onStorageBlocked(listener: (blocked: boolean) => void): () => vo
 
 function db() {
   if (dbPromise) return dbPromise
-  const opening = openDB<ReaderDB>('chess-ebook-reader', 2, {
+  const opening = openDB<ReaderDB>('chess-ebook-reader', 3, {
     upgrade(d, oldVersion) {
       if (oldVersion < 1) {
         d.createObjectStore('books', { keyPath: 'hash' })
@@ -106,6 +116,7 @@ function db() {
         diagrams.createIndex('byBook', 'bookHash')
       }
       if (oldVersion < 2) d.createObjectStore('puzzles', { keyPath: 'bookHash' })
+      if (oldVersion < 3) d.createObjectStore('ocrPages', { keyPath: ['bookHash', 'page'] }).createIndex('byBook', 'bookHash')
     },
     blocked: () => setBlocked(true),
     // A newer version of the site, in another tab, needs the database: close it here (opened again on next use).
@@ -154,12 +165,27 @@ export async function updateBook(hash: string, patch: Partial<BookRecord>) {
 
 export async function deleteBook(hash: string) {
   const d = await db()
-  const tx = d.transaction(['books', 'diagrams', 'puzzles'], 'readwrite')
+  const tx = d.transaction(['books', 'diagrams', 'puzzles', 'ocrPages'], 'readwrite')
   await tx.objectStore('books').delete(hash)
   await tx.objectStore('puzzles').delete(hash)
-  const keys = await tx.objectStore('diagrams').index('byBook').getAllKeys(hash)
-  await Promise.all(keys.map((k) => tx.objectStore('diagrams').delete(k)))
+  for (const name of ['diagrams', 'ocrPages'] as const) {
+    const store = tx.objectStore(name)
+    const keys = await store.index('byBook').getAllKeys(hash)
+    await Promise.all(keys.map((key) => store.delete(key)))
+  }
   await tx.done
+}
+
+export async function listOcrPages(bookHash: string): Promise<OcrPage[]> {
+  return (await db()).getAllFromIndex('ocrPages', 'byBook', bookHash)
+}
+
+export async function putOcrPage(page: OcrPage) {
+  await guarded(async () => {
+    const tx = (await db()).transaction(['books', 'ocrPages'], 'readwrite')
+    if (await tx.objectStore('books').getKey(page.bookHash)) await tx.objectStore('ocrPages').put(page)
+    await tx.done
+  })
 }
 
 export async function listDiagrams(bookHash: string): Promise<Diagram[]> {

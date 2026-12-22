@@ -6,17 +6,17 @@
 import json
 
 JS = """
-async ({ html, diagrams }) => {
+async ({ html, diagrams, pdf }) => {
   const { linkMoves } = await import('/src/epub/moves.ts')
   const { Chess } = await import('/node_modules/chess.js/dist/esm/chess.js')
   const files = (Array.isArray(html) ? html : [html]).map((h) => {
     const root = document.createElement('section')
-    root.className = 'epub-chapter'
+    root.className = pdf ? 'epub-chapter textLayer' : 'epub-chapter'
     root.innerHTML = h
     // As the EPUB reader does: each picture in a frame named after its file.
     for (const img of Array.from(root.querySelectorAll('img'))) {
       const fig = document.createElement('span')
-      fig.className = 'epub-fig'
+      fig.className = pdf ? 'epub-fig pdf-fig' : 'epub-fig'
       fig.dataset.img = img.getAttribute('src').split('/').pop()
       img.replaceWith(fig)
       fig.appendChild(img)
@@ -61,11 +61,11 @@ async ({ html, diagrams }) => {
 """
 
 
-def link(page, html, diagrams=None):
+def link(page, html, diagrams=None, *, pdf=False):
     """Links the moves in `html`, or in a list of files read in order (pictures named by file, e.g. img42.jpg, read as
     `diagrams[name]`)."""
     page.evaluate("document.querySelectorAll('section.epub-chapter').forEach((s) => s.remove())")
-    return page.evaluate(JS, {'html': html, 'diagrams': diagrams or {}})
+    return page.evaluate(JS, {'html': html, 'diagrams': diagrams or {}, 'pdf': pdf})
 
 
 def main_line(result):

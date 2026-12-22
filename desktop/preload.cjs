@@ -2,7 +2,14 @@ const { contextBridge, ipcRenderer } = require('electron')
 
 let nextEngineId = 0
 
+if (process.platform === 'win32') {
+  contextBridge.exposeInMainWorld('folioChessOcr', {
+    recognize: png => ipcRenderer.invoke('pdf:ocr', png),
+  })
+}
+
 contextBridge.exposeInMainWorld('folioChessEngine', {
+  openMenu: (x, y) => ipcRenderer.send('uci:menu', x, y),
   selected: () => ipcRenderer.sendSync('uci:selected'),
   onSelection: callback => {
     const listener = (_event, name) => callback(name)

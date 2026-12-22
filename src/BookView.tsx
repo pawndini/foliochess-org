@@ -8,11 +8,15 @@ interface Props {
   bookHash: string
   /** The book's pages, or its diagrams as puzzles (PDFs only). */
   mode: 'book' | 'puzzles'
+  panelOpen: boolean
+  setPanelOpen: (open: boolean) => void
   onMode: (m: 'book' | 'puzzles') => void
   onExit: () => void
+  onTitleChange?: (bookHash: string, title: string) => void
 }
 
-export function BookView({ bookHash, mode, onMode, onExit }: Props) {
+export function BookView({ mode, onMode, ...readerProps }: Props) {
+  const { bookHash } = readerProps
   const [format, setFormat] = useState<'pdf' | 'epub' | null>(null)
   useEffect(() => {
     let live = true
@@ -23,8 +27,8 @@ export function BookView({ bookHash, mode, onMode, onExit }: Props) {
   }, [bookHash])
   if (!format) return null
   return format === 'epub' ? (
-    <EpubReader bookHash={bookHash} onExit={onExit} />
+    <EpubReader {...readerProps} />
   ) : (
-    <Reader bookHash={bookHash} mode={mode} onMode={onMode} onExit={onExit} />
+    <Reader {...readerProps} mode={mode} onMode={onMode} />
   )
 }

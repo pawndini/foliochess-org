@@ -178,6 +178,7 @@ interface MoveTok {
   start: number
   end: number
   ply: number
+  numbered?: boolean
   san: string
   styled: boolean
   block: Element | null
@@ -392,7 +393,7 @@ export function linkMoves(
   }
 
   // 2. Tokens into runs of consecutive moves.
-  const events: Event[] = []
+  let events: Event[] = []
   let run: Run | null = null
   let lastNumbered: MoveTok | undefined
   // A move number at the very end of the previous file still waits for its move.
@@ -452,7 +453,7 @@ export function linkMoves(
       const end = i + m[2].length
       const readings = ocrReadings.get(end)
       const start = readings ? (ocrStarts.get(i) ?? i) : i
-      r.moves.push({ start, end, ply: ply ?? 0, san: m[2].replace(' ', ''), styled, block: here, floating: r.floating, readings, printed: readings ? printed.slice(start, end) : undefined })
+      r.moves.push({ start, end, ply: ply ?? 0, numbered, san: m[2].replace(' ', ''), styled, block: here, floating: r.floating, readings, printed: readings ? printed.slice(start, end) : undefined })
     } else if (m[3]) {
       const n = Number(m[3])
       if (n < 1) continue
@@ -763,6 +764,98 @@ export function linkMoves(
   // Runs that were read as the main line (bold, a table, a paragraph of moves...): those left unplayed are reported.
   const mainCandidates: Run[] = []
   const styledRun = (r: Run) => r.moves.filter((t) => t.styled).length * 2 >= r.moves.length
+  const isPdf = roots.length > 0 && roots.every((r) => r.classList.contains('textLayer'))
+
+  // Some PDFs distinguish the printed score from commentary with standalone, bold move paragraphs.
+  // Use that evidence only when the paragraphs give a legal, consecutively numbered game from move 1 to a result.
+  // A fragment, a partly readable score or a book whose styles don't distinguish the moves uses normal linking.
+  const scoreMoves = new Set<MoveTok>()
+  const scoreEnds = new Set<Event>()
+  if (isPdf) {
+    const scoreBlocks = new Map<Element, boolean>()
+    function scoreBlock(block: Element | null) {
+      if (!block) return false
+      const cached = scoreBlocks.get(block)
+      if (cached !== undefined) return cached
+      const s = cleanNotation(readFigurines(block.textContent ?? '')).replace(/\([!?]+\)|\bmate\s*$/gi, '')
+      const valid = block.querySelector('b, strong') !== null && [...s.matchAll(TOKEN)].every((m) => !m[8])
+      scoreBlocks.set(block, valid)
+      return valid
+    }
+    type Result = Extract<Event, { kind: 'result' }>
+    type Ending = { result: Result; quote?: MoveTok; after?: Event }
+    const paragraphs: (MoveTok[] | Ending)[] = []
+    for (const event of events) {
+      if (event.kind === 'result' && event.styled && scoreBlock(event.block)) {
+        paragraphs.push({ result: event })
+      } else if (event.kind === 'run') {
+        const first = event.run.moves[0]
+        const statement = first.block?.textContent ?? ''
+        if (first.numbered && /^\s*(?:the players|they) agreed (?:to )?(?:a )?draw after\s+\d/i.test(statement)) {
+          paragraphs.push({ result: { kind: 'result', block: first.block, styled: true, text: '½–½' }, quote: first, after: event })
+        }
+        for (const t of event.run.moves) {
+          if (!scoreBlock(t.block)) continue
+          const previous = paragraphs.at(-1)
+          if (Array.isArray(previous) && previous[0].block === t.block) previous.push(t)
+          else paragraphs.push([t])
+        }
+      }
+    }
+    let board: Chess | null = null
+    let score: MoveTok[] = []
+    let complete = false
+    const insertResults = new Map<Event, Result>()
+    for (const paragraph of paragraphs) {
+      if (!Array.isArray(paragraph)) {
+        // A result can also be given in prose that explicitly cites the last move of the game.
+        if (paragraph.quote && (!complete || paragraph.quote.ply !== score.length - 1 || paragraph.quote.san !== score.at(-1)?.san)) continue
+        if (complete && score.length >= 8) {
+          score.forEach((t, ply) => {
+            t.ply = ply
+            t.floating = false
+            scoreMoves.add(t)
+          })
+          scoreEnds.add(paragraph.result)
+          if (paragraph.after) insertResults.set(paragraph.after, paragraph.result)
+        }
+        board = null
+        score = []
+        complete = false
+        continue
+      }
+      const anchor = paragraph.findIndex((t) => t.numbered)
+      const firstPly = anchor >= 0 ? paragraph[anchor].ply - anchor : paragraph[0].ply
+      if (anchor === 0 && firstPly === 0) {
+        board = new Chess(start)
+        score = []
+      }
+      complete = false
+      if (!board || firstPly !== score.length) continue
+      // A standalone line cited by the surrounding prose can still be a variation. A whole paragraph
+      // must fit the next numbered ply and replay legally before it can extend the candidate score.
+      const trial = new Chess(board.fen())
+      if (!paragraph.every((t, k) => t.styled && (!t.numbered || t.ply === firstPly + k) && play(trial, t))) continue
+      board = trial
+      score.push(...paragraph)
+      complete = true
+    }
+    if (scoreMoves.size) {
+      events = events.flatMap((event): Event[] => {
+        const result = insertResults.get(event)
+        if (event.kind !== 'run' || !event.run.moves.some((t) => scoreMoves.has(t))) return result ? [event, result] : [event]
+        const runs: Run[] = []
+        for (const t of event.run.moves) {
+          const prev = runs.at(-1)
+          if (prev && scoreMoves.has(prev.moves[0]) === scoreMoves.has(t)) prev.moves.push(t)
+          else runs.push({ block: t.block, moves: [t], floating: t.floating })
+        }
+        const split: Event[] = runs.map((run) => ({ kind: 'run', run }))
+        if (result) split.push(result)
+        return split
+      })
+    }
+  }
   /**
    * The main line as printed from event `at` on: this run, then the runs in the same style that go on from it
    * ply by ply, up to a diagram or a result. Used to decide where a game printed from "1." starts.
@@ -856,6 +949,9 @@ export function linkMoves(
     }
   }
 
+  let followingScore = false
+  let finishedScore: Line | null = null
+  const matchedDiagrams = new Set<Element>()
   for (let ei = 0; ei < events.length; ei++) {
     const ev = events[ei]
     if (ev.kind === 'block') {
@@ -875,12 +971,15 @@ export function linkMoves(
     }
     if (ev.kind === 'result') {
       // "1-0" inside a note about another game doesn't end this one.
+      if (followingScore && !scoreEnds.has(ev)) continue
       if (!ev.styled && (chapterStyled || !mostlyMoves(ev.block))) continue
       stack.length = 0
       stackNotes.length = 0
       prefer = null
       if (game) RESULTS.set(game.sans, ev.text.replace(/[–]/g, '-').replace(/^½-½$/, '1/2-1/2'))
-      ended = game
+      finishedScore = followingScore ? game : null
+      ended = followingScore ? null : game
+      followingScore = false
       game = null
       lastDiagram = null
       freshDiagram = false
@@ -889,7 +988,7 @@ export function linkMoves(
     if (ev.kind === 'diagram') {
       const d = diagramFor(ev.el)
       if (!d) continue
-      if (ev.solution) {
+      if (ev.solution && !followingScore) {
         // A solution starts a new game from its diagram; the one before has ended.
         game = null
         ended = null
@@ -915,7 +1014,10 @@ export function linkMoves(
         const markPly = typeof ev.mark === 'number' ? ev.mark : ev.mark && mainToks.has(ev.mark) ? ev.mark.ply : null
         const k = markPly !== null && markPly + 1 - game.basePly >= 1 && markPly + 1 - game.basePly < game.fens.length ? markPly + 1 - game.basePly : game.fens.length - 1
         const [now, turn] = game.fens[k].split(' ')
-        if (now === d.placement || game.fens[game.fens.length - 1].split(' ')[0] === d.placement) stats.matched++
+        if (now === d.placement || game.fens[game.fens.length - 1].split(' ')[0] === d.placement) {
+          stats.matched++
+          matchedDiagrams.add(ev.el)
+        }
         else if ((game.basePly === 0 ? k >= 4 : k >= 8) && turn === d.sideToMove && !d.corrected && squaresApart(now, d.placement) <= 4 && onlyDoubtfulSquares(d, now)) {
           // A whole game replayed legally from move 1 (or a fragment that has gone on for eight plies from its
           // diagram) is more reliable than a picture's squares the recognizer was unsure of: those are misreads, and are fixed.
@@ -929,6 +1031,8 @@ export function linkMoves(
     const floatBase = r.floating ? placeFloating(r) : null
     if (r.floating && !floatBase) continue
     const p = r.moves[0].ply
+    const confirmed = scoreMoves.has(r.moves[0])
+    if (confirmed && p === 0) followingScore = true
     const styled = styledRun(r)
     // Without bold or tables anywhere in the chapter, a paragraph of nearly only moves is the game.
     const dense = !chapterStyled && mostlyMoves(r.block)
@@ -941,13 +1045,14 @@ export function linkMoves(
     // A book can bold the pieces in a note's continuation. It can share its first move with the game, then
     // require the note's position for the rest (3...b6 4.Bd3 Bb7, with 3...c5 on the main line).
     // Check both lines as printed before a partial replay or typo correction can change the main line.
-    const previousNote = mainRun && !solution && !prefer && !freshDiagram && r.moves.length > 1 &&
+    const previousNote = !followingScore && mainRun && !solution && !prefer && !freshDiagram && r.moves.length > 1 &&
       game && lastLine?.root === game && p === game.basePly + game.sans.length &&
       p === lastLine.basePly + lastLine.sans.length &&
       playable(game.fens.at(-1)!, r.moves) < r.moves.length &&
       playable(lastLine.fens.at(-1)!, r.moves) === r.moves.length ? lastLine : null
-    if (previousNote) mainRun = false
-    if (mainRun && !solution && !prefer && !freshDiagram && game &&
+    if (followingScore) mainRun = confirmed
+    else if (previousNote) mainRun = false
+    if (!followingScore && mainRun && !solution && !prefer && !freshDiagram && game &&
         p === game.basePly + game.sans.length && !mostlyMoves(r.block) &&
         scoreAfterQuote(ei, r, game.fens.at(-1)!)) mainRun = false
     solution = false
@@ -973,7 +1078,7 @@ export function linkMoves(
       // Kd8", "Going back to the original position, if 1 Kh1!") goes back to the diagram its game started from: when
       // every move printed from here plays there, and neither the starting position nor a board just printed plays
       // as far. A run that only repeats the game's own moves is the game, quoted.
-      const origin = p <= 1 && !(game && p === end) ? (game ?? ended)?.from?.diagram : undefined
+      const origin = !confirmed && p <= 1 && !(game && p === end) ? (game ?? ended)?.from?.diagram : undefined
       if (origin) {
         const seq = upcoming(ei, r)
         const g = game ?? ended!
@@ -989,7 +1094,7 @@ export function linkMoves(
       // A few legal moves from the start are no game either ("1. g4 ... a5 2. a4, Kf6" under an endgame's diagram):
       // the start must play eight plies to win over the diagram just printed.
       const d = lastDiagram
-      if (!fragment && p === 0 && freshDiagram && d && d.placement !== start.split(' ')[0] && (d.sideToMove === 'w' || d.sideSource === 'default' || d.sideSource === 'check')) {
+      if (!confirmed && !fragment && p === 0 && freshDiagram && d && d.placement !== start.split(' ')[0] && (d.sideToMove === 'w' || d.sideSource === 'default' || d.sideSource === 'check')) {
         const seq = upcoming(ei, r)
         const fromStart = playable(start, seq)
         const fen = fenFor(d.placement, 'w', 0)
@@ -997,6 +1102,21 @@ export function linkMoves(
         // A diagram that plays none of the moves as read isn't repaired to fit them: the text may be about a position
         // other than the picture's ("now remove the pawn from e5: 1. Ke5"), and the picture is not to be rewritten.
         if (fromStart < seq.length && (fromDiag >= fromStart || fromStart < 8)) fragment = fromDiagram(d, 0, r.moves, fromDiag > 0) ?? { startFen: fen, basePly: 0, sans: [], fens: [fen] }
+      }
+      // A game excerpt can have its diagram at the top of the page, above the preceding game's last moves.
+      // Recover it only beneath a new player heading with one unused diagram that fits without repair.
+      if (isPdf && !game && !freshDiagram && p > 1 && r.moves[0].numbered && mostlyMoves(r.block)) {
+        const page = r.block?.closest('.textLayer')
+        let heading: Element | null | undefined = r.block?.previousElementSibling
+        for (let i = 0; page && heading && i < 3; i++, heading = heading.previousElementSibling) {
+          const names = /^[\p{Lu}][\p{L}.'’ -]+ [–—] [\p{Lu}][\p{L}.'’ -]+$/u.test(heading.textContent?.trim() ?? '')
+          if (!names || !heading.querySelector('b, strong')) continue
+          const candidates = [...page.querySelectorAll(':scope > .pdf-fig')]
+            .filter((fig) => !matchedDiagrams.has(fig) && (fig.compareDocumentPosition(r.block!) & Node.DOCUMENT_POSITION_FOLLOWING))
+            .map(diagramFor).filter((diagram) => diagram !== undefined)
+          if (candidates.length === 1) fragment = fromDiagram(candidates[0], p, r.moves, false)
+          break
+        }
       }
       if (fragment) {
         // A new game fragment, from the diagram just before it.
@@ -1116,6 +1236,7 @@ export function linkMoves(
     near(0, since)
     if (continuesNote && lastLine && lastLine !== game && p === lastLine.basePly + lastLine.sans.length) candidates.push(lastLine)
     if (game && p >= game.basePly && p <= game.basePly + game.sans.length) candidates.push(game)
+    if (!game && finishedScore && covers(finishedScore)) candidates.push(finishedScore)
     let placed = false
     for (const base of candidates) {
       const line: Line = {
@@ -1295,7 +1416,7 @@ function isPosition(d: Diagram): boolean {
 
 /** A paragraph that is nearly all moves is a game score even without bold. */
 function mostlyMoves(block: Element | null): boolean {
-  const words = (block?.textContent ?? '').split(/\s+/)
+  const words = (block?.textContent ?? '').replace(/(?<!\S)\d{1,4}(?:\.{1,3}|…)/g, '').split(/\s+/)
   return words.filter((w) => /[A-Za-z]{3,}/.test(w) && !/^[KQRBNP♔-♟]?[a-h]?[1-8]?x?[a-h][1-8]/.test(w)).length <= 2
 }
 

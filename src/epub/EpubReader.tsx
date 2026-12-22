@@ -5,6 +5,9 @@ import { openEpub, DrmError, type EpubBook } from './epub'
 import { readImage, type ImageRead } from './find'
 import { carries, gamePgn, highlightMove, linkMoves, reportProblems, unlinkMoves, type LinkStats, type MoveCarry, type MoveLink, type MoveProblem } from './moves'
 import { AnalysisPanel } from '../analysis/AnalysisPanel'
+import { AnalysisDock } from '../analysis/AnalysisDock'
+import { useAnalysisToggle } from '../analysis/useAnalysisToggle'
+import { EngineMenuButton } from '../analysis/EngineMenuButton'
 import { PanelDivider } from '../PanelDivider'
 import { usePanelWidth } from '../usePanelWidth'
 import { warmUpRecognizer } from '../recognition/recognizer'
@@ -16,7 +19,10 @@ import './epub.css'
 
 interface Props {
   bookHash: string
+  panelOpen: boolean
+  setPanelOpen: (open: boolean) => void
   onExit: () => void
+  onTitleChange?: (bookHash: string, title: string) => void
 }
 
 const DOUBLE_TAP_MS = 350
@@ -36,14 +42,16 @@ function pos(r: NormRect): string {
   return `left:${r.x * 100}%;top:${r.y * 100}%;width:${r.w * 100}%;height:${r.h * 100}%`
 }
 
-export function EpubReader({ bookHash, onExit }: Props) {
+export function EpubReader({ bookHash, panelOpen, setPanelOpen, onExit, onTitleChange }: Props) {
   const [book, setBook] = useState<EpubBook | null>(null)
   const [title, setTitle] = useState('')
+  useEffect(() => {
+    onTitleChange?.(bookHash, title)
+  }, [bookHash, onTitleChange, title])
   const [error, setError] = useState<string | null>(null)
   const [diagrams, setDiagrams] = useState<Diagram[]>([])
   const diagramsRef = useRef<Diagram[]>([])
   const [active, setActive] = useState<{ diagram: Diagram; startInEdit: boolean } | null>(null)
-  const [panelOpen, setPanelOpen] = useState(() => localStorage.getItem('reader.panel') !== 'off')
   const [wide, setWide] = useState(() => window.matchMedia('(min-width: 821px)').matches)
   const [panelWidth, setPanelWidth] = usePanelWidth()
   const [busyImg, setBusyImg] = useState<string | null>(null)
@@ -409,7 +417,7 @@ export function EpubReader({ bookHash, onExit }: Props) {
     setMoveView(null)
     setActive({ diagram: d, startInEdit: false })
     setPanelOpen(true)
-  }, [])
+  }, [setPanelOpen])
 
   function doubleTapped(key: string) {
     const now = performance.now()
@@ -465,9 +473,6 @@ export function EpubReader({ bookHash, onExit }: Props) {
   }
 
   useEffect(() => {
-    localStorage.setItem('reader.panel', panelOpen ? 'on' : 'off')
-  }, [panelOpen])
-  useEffect(() => {
     localStorage.setItem('epub.font', String(fontScale))
   }, [fontScale])
   useEffect(() => {
@@ -478,12 +483,14 @@ export function EpubReader({ bookHash, onExit }: Props) {
   }, [])
 
   function closePanel() {
-    if (wide) setPanelOpen(false)
-    else {
+    setPanelOpen(false)
+    if (!wide) {
       setActive(null)
       setMoveView(null)
     }
   }
+
+  const analysisToggle = useAnalysisToggle(panelOpen, panelOpen ? closePanel : () => setPanelOpen(true))
 
   async function saveCorrection(d: Diagram, next: Pick<Diagram, 'placement' | 'sideToMove' | 'orientation'>) {
     const updated: Diagram = {
@@ -519,7 +526,6 @@ export function EpubReader({ bookHash, onExit }: Props) {
   }
 
   const d = active?.diagram
-  const showPanel = wide ? panelOpen : !!active || !!moveView
   const note = d ? sideNote(d) : ''
   const chapters = book?.chapters ?? []
   const chapterName = (n: number) => {
@@ -529,12 +535,12 @@ export function EpubReader({ bookHash, onExit }: Props) {
 
   return (
     <div
-      className={`reader${showPanel ? ' with-panel' : ''}`}
+      className={`reader${panelOpen ? ' with-panel' : ''}`}
       style={wide ? ({ '--panel-w': `${panelWidth}px` } as React.CSSProperties) : undefined}
     >
       <header className="topbar">
-        <button onClick={onExit} aria-label="Back to library">← Library</button>
-        <div className="title" title={title}>{title}</div>
+        {onTitleChange ? <EngineMenuButton /> : <button onClick={onExit} aria-label="Back to library">← Library</button>}
+        {!onTitleChange && <div className="title" title={title}>{title}</div>}
         <div className="topbar-tools">
           {book ? (
             <select className="chapter-select" value={current} onChange={(e) => goTo(Number(e.target.value))} aria-label="Chapter">
@@ -549,15 +555,7 @@ export function EpubReader({ bookHash, onExit }: Props) {
           )}
           <button onClick={() => setFontScale((z) => Math.max(0.7, +(z - 0.1).toFixed(2)))} aria-label="Smaller text">A−</button>
           <button onClick={() => setFontScale((z) => Math.min(2, +(z + 0.1).toFixed(2)))} aria-label="Larger text">A+</button>
-          <button
-            role="switch"
-            aria-checked={panelOpen}
-            className={`switch wide-only${panelOpen ? ' on' : ''}`}
-            onClick={() => setPanelOpen(!panelOpen)}
-          >
-            <span className="switch-track"><span className="switch-knob" /></span>
-            <span>Analysis window</span>
-          </button>
+          {!panelOpen && analysisToggle}
         </div>
       </header>
 
@@ -580,49 +578,44 @@ export function EpubReader({ bookHash, onExit }: Props) {
         <article className="epub-text" ref={textRef} style={{ fontSize: `${fontScale * 100}%` }} />
       </div>
 
-      {showPanel && wide && <PanelDivider width={panelWidth} onChange={setPanelWidth} />}
-      {showPanel && (
-        <aside className="panel">
-          {moveView && !d ? (
-            <AnalysisPanel
-              key={`mv:${moveView.n}`}
-              placement={moveView.link.startFen.split(' ')[0]}
-              sideToMove={moveView.link.startFen.split(' ')[1] === 'b' ? 'b' : 'w'}
-              orientation="white"
-              startFen={moveView.link.startFen}
-              initialLine={moveView.link.sans.slice()}
-              initialPly={moveView.link.ply}
-              onPlyChange={(p) => highlightMove(textRef.current, links.current, moveView.link.sans, p)}
-              subtitle={`${moveView.link.label} · ${moveView.link.main ? 'from the game' : 'from a note'}`}
-              game={moveGame}
-              onClose={closePanel}
-            />
-          ) : d ? (
-            <AnalysisPanel
-              key={`${d.id}:${d.updatedAt}`}
-              placement={d.placement}
-              sideToMove={d.sideToMove}
-              orientation={d.orientation}
-              confidences={d.corrected ? undefined : d.confidences}
-              subtitle={`${chapterName(d.page)} · ${note}`}
-              startInEdit={active.startInEdit}
-              onSave={(next) => saveCorrection(d, next)}
-              onDelete={() => removeDiagram(d)}
-              onClose={closePanel}
-              report={{ book: title, page: d.page }}
-            />
-          ) : (
-            <AnalysisPanel
-              key="start"
-              placement="rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR"
-              sideToMove="w"
-              orientation="white"
-              subtitle="Double-tap a diagram in the book to load it here"
-              onClose={closePanel}
-            />
-          )}
-        </aside>
-      )}
+      {panelOpen && wide && <PanelDivider width={panelWidth} onChange={setPanelWidth} />}
+      {panelOpen && <AnalysisDock toggle={analysisToggle}>
+        {moveView && !d ? (
+          <AnalysisPanel
+            key={`mv:${moveView.n}`}
+            placement={moveView.link.startFen.split(' ')[0]}
+            sideToMove={moveView.link.startFen.split(' ')[1] === 'b' ? 'b' : 'w'}
+            orientation="white"
+            startFen={moveView.link.startFen}
+            initialLine={moveView.link.sans.slice()}
+            initialPly={moveView.link.ply}
+            onPlyChange={(p) => highlightMove(textRef.current, links.current, moveView.link.sans, p)}
+            subtitle={`${moveView.link.label} · ${moveView.link.main ? 'from the game' : 'from a note'}`}
+            game={moveGame}
+          />
+        ) : d ? (
+          <AnalysisPanel
+            key={`${d.id}:${d.updatedAt}`}
+            placement={d.placement}
+            sideToMove={d.sideToMove}
+            orientation={d.orientation}
+            confidences={d.corrected ? undefined : d.confidences}
+            subtitle={`${chapterName(d.page)} · ${note}`}
+            startInEdit={active.startInEdit}
+            onSave={(next) => saveCorrection(d, next)}
+            onDelete={() => removeDiagram(d)}
+            report={{ book: title, page: d.page }}
+          />
+        ) : (
+          <AnalysisPanel
+            key="start"
+            placement="rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR"
+            sideToMove="w"
+            orientation="white"
+            subtitle="Double-tap a diagram in the book to load it here"
+          />
+        )}
+      </AnalysisDock>}
     </div>
   )
 }
